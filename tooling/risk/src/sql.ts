@@ -251,12 +251,14 @@ function split(sc: Scrubbed, nested: boolean): Statements {
               : b.kind === 'estring' || !raw.includes('\\')
                 ? [decodeLiteral(raw, b.kind === 'estring')]
                 : [decodeLiteral(raw, false), decodeLiteral(raw, true)];
-          for (const body of bodies) {
+          bodies.forEach((body, n) => {
             const inner = split(scrubChecked(body), true);
             out.push(...inner.statements);
-            // Only flag unparseable bodies that are certainly code: DO blocks and dollar quotes.
-            if (inner.unparseable && (isDo || b.kind === 'dollar')) unparseable = true;
-          }
+            // Only flag unparseable bodies that are certainly code: DO blocks and dollar
+            // quotes. The escape-mode reading (n > 0) only exists to catch a differential,
+            // so it fails closed too.
+            if (inner.unparseable && (isDo || b.kind === 'dollar' || n > 0)) unparseable = true;
+          });
         }
       }
     }

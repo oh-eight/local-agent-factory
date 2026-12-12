@@ -555,3 +555,19 @@ describe('string-escaping settings: round two', () => {
     expect((await details(sql)).join()).toMatch(/set_config|U&/);
   });
 });
+
+describe('string-escaping settings: round three', () => {
+  it('finds setting names spelled with escapes inside a decoded executable body', async () => {
+    expect((await details("DO E'BEGIN PERFORM set\\x5fconfig(''a'', ''b'', false); END';")).join()).toMatch(/set_config/);
+    expect((await details("DO E'BEGIN SET standard\\x5fconforming_strings = off; END';")).join()).toMatch(/string escaping/);
+    expect((await details("DO E'BEGIN SET U\\x26\"x\" = 1; END';")).join()).toMatch(/U&/);
+  });
+
+  it('fails closed when the escape-mode reading of a function string body is unparseable', async () => {
+    // Outer string is clean either way. Standard reading: `SELECT \x27abc`, fine.
+    // Escape reading: `SELECT 'abc`, a string that never closes.
+    const sql = "CREATE FUNCTION f() RETURNS void AS 'SELECT \\x27abc' LANGUAGE sql;";
+    expect(await details(sql)).toContain('unparseable SQL');
+    expect(await details("CREATE FUNCTION f() RETURNS void AS 'SELECT 1' LANGUAGE sql;")).toEqual([]);
+  });
+});
