@@ -1,0 +1,12 @@
+{
+  "mainBranch": "main",
+  "installCommand": "pnpm install --frozen-lockfile",
+  "verifyCommand": "pnpm verify",
+  "riskCommand": "node tooling/risk/src/cli.ts --repo {repo} --range {base}..{new} --json",
+  "riskScript": "tooling/risk/src/cli.ts",
+  "pushCommand": "git push origin main",
+  "postMergeCommand": "",
+  "resumeCommand": "",
+  "maxCasRetries": 5,
+  "stepTimeoutSeconds": 1800
+}

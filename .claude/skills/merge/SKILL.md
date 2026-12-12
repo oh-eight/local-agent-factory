@@ -1,0 +1,49 @@
+---
+name: merge
+description: Land a reviewed branch on main through the local merge queue. Risk-check, enqueue with mq, drive mq run, parse its JSON, bounce rejects to the bead. Use after review passes, when asked to "merge <branch>" or "enqueue <branch>". Only this skill enqueues.
+---
+
+# merge
+
+Input: a branch with a `pass` review for its current head sha. Only `mq` advances `main`. Run from the main worktree (keep it on `main`, clean). If `mq` is not on PATH use `tooling/mq/bin/mq`; if that is missing, build it: `cd tooling/mq && go build -o bin/mq ./cmd/mq`.
+
+## 1. Preconditions
+
+- Code branch: `git rev-parse <branch>` must equal the review's `head_sha`. A new commit since the review means review again. No `pass`: stop. Do not merge `main` into the branch; mq merges and rejects on conflict.
+- Docs-only branch (`git diff --name-only main...<branch>` is all under `docs/**`: blueprint, cut-list, plans, progress ticks): enqueue after a reviewer `pass` or the owner's explicit OK.
+
+## 2. Risk pre-check (informs, never blocks)
+
+```bash
+node tooling/risk/src/cli.ts --range main..<branch> --json     # {"level","reasons":[...]}
+```
+
+If the classifier is missing, treat as `high`. **High lands on `main`, but production deploy waits for the owner's sign-off.**
+
+- **high:** write the diff to `.worktrees/.scratch/<id>.diff`, spawn `security-reviewer` with branch, head sha, worktree path, diff path and the classifier reasons. A `blocker` finding bounces the bead (step 4, Rejected) and you stop. Otherwise continue and enqueue anyway.
+- Never wait on the owner before enqueuing. Report to them after: branch, reasons, security findings, production held.
+
+## 3. Enqueue and run
+
+```bash
+mq enqueue <branch> --json     # {"branch","position","alreadyQueued"}
+mq run --json
+```
+
+`run` exits 0 (all landed or skipped) or 1 (a branch was rejected or left queued). Stdout is one JSON: `{"results":[...],"casRetries":n,"error"?}`. Find your branch in `results[]` by `.branch` (it may process others first). Exit 2 with `{"error"}` (dirty main worktree, failed resume hook, interrupted): stop and tell the owner, change nothing. `mq status --json` shows queue and lock holder. The lock is `<git-common-dir>/mq/lock`; never delete it.
+
+## 4. Outcomes by `status`
+
+- **merged:** note `new`. mq's `riskLevel` is authoritative: if `high` (even when the pre-check said low), spawn `security-reviewer` on `<base>..<new>` if not yet run, and tell the owner production is held, with `risk` reasons. Show `warnings` and a failed `postMerge` to the owner. Then `bd close <id> -r "<new>"` and `wt remove <branch>`.
+- **rejected:** read `step` (`resolve`, `merge`, `install`, `verify`), `command`, `exitCode`, `output`. Bounce to the bead:
+  ```bash
+  bd unclaim <id>
+  bd comment <id> "mq rejected at <step> (exit <code>): <one-line cause>. <output tail>"
+  ```
+  Merge conflict: the implementer merges `main` into its branch and re-runs verify. Install or verify red: it fixes that step. Then `review` again on the new head. Never edit the branch yourself.
+- **skipped:** the branch is already in `main`. Close the bead.
+- **requeued:** still queued after repeated CAS losses, so something else is moving `main`. Do not re-enqueue. Tell the owner.
+
+## Never
+
+Enqueue a code branch without a passing review, push, force anything, update `main` with git directly, or deploy to production.

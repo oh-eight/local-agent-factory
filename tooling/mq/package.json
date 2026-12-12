@@ -1,0 +1,10 @@
+{
+  "name": "mq",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Local merge queue (Go, stdlib only). See README.md.",
+  "scripts": {
+    "build": "go build -o bin/mq ./cmd/mq",
+    "test": "go test ./..."
+  }
+}
