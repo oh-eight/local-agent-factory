@@ -168,7 +168,8 @@ export function decodeLiteral(content: string, escapes: boolean): string {
       const rest = content.slice(i + 2);
       let m: RegExpExecArray | null;
       if (/[bfnrt]/.test(n)) {
-        out += ' ';
+        // Real control chars: `\n` / `\r` end a `--` comment in the decoded body.
+        out += ({ b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' } as Record<string, string>)[n];
         i += 2;
       } else if (n === 'x' && (m = /^[0-9a-fA-F]{1,2}/.exec(rest))) {
         out += String.fromCharCode(parseInt(m[0], 16));
@@ -242,11 +243,20 @@ function split(sc: Scrubbed, nested: boolean): Statements {
         for (const b of sc.bodies) {
           if (b.start < start || b.end > i) continue;
           const raw = clean.slice(b.start, b.end);
-          const body = b.kind === 'dollar' ? raw : decodeLiteral(raw, b.kind === 'estring');
-          const inner = split(scrubChecked(body), true);
-          out.push(...inner.statements);
-          // Only flag unparseable bodies that are certainly code: DO blocks and dollar quotes.
-          if (inner.unparseable && (isDo || b.kind === 'dollar')) unparseable = true;
+          // A plain string body decodes differently with standard_conforming_strings
+          // off (`\n` becomes a newline that ends a `--` comment), so scan both readings.
+          const bodies =
+            b.kind === 'dollar'
+              ? [raw]
+              : b.kind === 'estring' || !raw.includes('\\')
+                ? [decodeLiteral(raw, b.kind === 'estring')]
+                : [decodeLiteral(raw, false), decodeLiteral(raw, true)];
+          for (const body of bodies) {
+            const inner = split(scrubChecked(body), true);
+            out.push(...inner.statements);
+            // Only flag unparseable bodies that are certainly code: DO blocks and dollar quotes.
+            if (inner.unparseable && (isDo || b.kind === 'dollar')) unparseable = true;
+          }
         }
       }
     }

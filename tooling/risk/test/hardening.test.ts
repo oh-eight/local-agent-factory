@@ -534,3 +534,24 @@ describe('guardrailsRule: code-executing config', () => {
     }
   });
 });
+
+describe('string-escaping settings: round two', () => {
+  it('scans a plain-string executable body under both decodings', async () => {
+    // Standard: one `--` comment hides the DROP. With standard_conforming_strings off, \n ends it.
+    expect((await details("DO 'BEGIN PERFORM 1; -- x\\nDROP TABLE t; END';")).join()).toMatch(/DROP/);
+    expect((await details("CREATE FUNCTION f() RETURNS void AS 'SELECT 1; -- x\\nDROP TABLE t' LANGUAGE sql;")).join()).toMatch(/DROP/);
+  });
+
+  it('an E-string body: \\n ends a comment', async () => {
+    expect((await details("DO E'BEGIN PERFORM 1; -- x\\nDROP TABLE t; END';")).join()).toMatch(/DROP/);
+  });
+
+  it.each([
+    "SELECT set_config('standard_' || 'conforming_strings', 'off', false);",
+    "SELECT pg_catalog.set_config(E'standard\\x5fconforming_strings', 'off', false);",
+    'SET U&"standard\\005fconforming_strings" = off;',
+    "SELECT U&'d\\0061t\\+000061';",
+  ])('flags hidden setting names: %s', async (sql) => {
+    expect((await details(sql)).join()).toMatch(/set_config|U&/);
+  });
+});

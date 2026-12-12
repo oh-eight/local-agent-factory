@@ -27,9 +27,10 @@ Each hit is one reason. Reason `rule` ids are in backticks.
   - `EXECUTE` (dynamic SQL cannot be scanned). Not counted: `GRANT/REVOKE ... EXECUTE`, `ALTER DEFAULT PRIVILEGES`, and `CREATE TRIGGER ... EXECUTE FUNCTION|PROCEDURE`
   - SQL it cannot tokenise: unterminated `'`, `"`, `E'`, `$tag$` or `/*`, or a stray `$` (`unparseable SQL`)
   - any mention of `standard_conforming_strings` or `backslash_quote` (they change how Postgres reads string literals, here and in every later migration)
+  - any `set_config` call or `U&` escaped identifier/string (either can hide a setting's name)
   - SQL whose literal or comment boundaries change when plain `'..'` strings are read with backslash escapes (what Postgres does with `standard_conforming_strings` off, whoever set it), reported as `unparseable SQL`
 - The scanner understands `--` comments (ended by LF or CR), nested `/* */`, `'..'`, `E'..'` backslash escapes, `"..."`, and `$tag$..$tag$`. Comments and literals are masked, so a keyword inside one does not count and a quote in one cannot hide real code.
-- Bodies of `DO`, `CREATE [OR REPLACE] FUNCTION|PROCEDURE|TRIGGER|RULE` (dollar-quoted or string, including `DO '..'` and `DO E'..'`, with E-string escapes decoded) are re-scanned as code with strings unmasked. Other strings stay masked.
+- Bodies of `DO`, `CREATE [OR REPLACE] FUNCTION|PROCEDURE|TRIGGER|RULE` (dollar-quoted or string, including `DO '..'` and `DO E'..'`, with E-string escapes decoded; a plain-string body containing a backslash is scanned under both decodings) are re-scanned as code with strings unmasked. Other strings stay masked.
 - A deleted `.sql` migration, an unreadable one, any symlink / submodule / file-type change under `drizzle/`, and any file that is neither `*.sql` nor `drizzle/meta/*.json` are high.
 
 ### `platform-auth-billing`

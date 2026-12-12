@@ -107,6 +107,9 @@ export const migrationRule: Rule = async ({ files, read }) => {
     // These change how Postgres reads string literals (for this and every later
     // migration and query), so the scanner can't vouch for anything after them.
     if (/standard_conforming_strings|backslash_quote/i.test(sql)) add('changes string escaping (standard_conforming_strings / backslash_quote)');
+    // The setting's name can be hidden: set_config takes any expression, and U&".." spells names in escapes.
+    if (/\bset_config\b/i.test(sql)) add('calls set_config (setting name not checkable)');
+    if (/\bu&["']/i.test(sql)) add('uses U& escaped identifier or string');
 
     const parsed = statements(sql);
     if (parsed.unparseable) add('unparseable SQL');
