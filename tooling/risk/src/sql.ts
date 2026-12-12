@@ -30,7 +30,11 @@ const DOLLAR_TAG = /\$(?:[A-Za-z_\u0080-￿][A-Za-z0-9_\u0080-￿]*)?\$/y;
 /** Replace everything except line breaks with `fill`, keeping offsets stable. */
 const fillWith = (s: string, fill: string) => s.replace(/[^\r\n]/g, fill);
 
-export function scrub(sql: string): Scrubbed {
+/**
+ * `plainEscapes` scans plain '..' strings as if backslash escaped (what Postgres
+ * does with standard_conforming_strings off). Used only to cross-check.
+ */
+export function scrub(sql: string, plainEscapes = false): Scrubbed {
   const n = sql.length;
   let masked = '';
   let clean = '';
@@ -78,8 +82,8 @@ export function scrub(sql: string): Scrubbed {
       plainPrev = false;
     } else if (c === "'" || c === '"') {
       // `E'..'` (and only that) treats backslash as an escape.
-      const escapes =
-        c === "'" && /[eE]/.test(prev) && !(i >= 2 && IDENT_CHAR.test(sql[i - 2] as string));
+      const estring = c === "'" && /[eE]/.test(prev) && !(i >= 2 && IDENT_CHAR.test(sql[i - 2] as string));
+      const escapes = estring || (plainEscapes && c === "'");
       let j = i + 1;
       let closed = false;
       while (j < n) {
@@ -101,7 +105,7 @@ export function scrub(sql: string): Scrubbed {
         i = n;
       } else {
         const chunk = sql.slice(i, j + 1);
-        if (c === "'") bodies.push({ start: i + 1, end: j, kind: escapes ? 'estring' : 'string' });
+        if (c === "'") bodies.push({ start: i + 1, end: j, kind: estring ? 'estring' : 'string' });
         emit(c + fillWith(chunk.slice(1, -1), '_') + c, chunk);
         i = j + 1;
       }
@@ -202,6 +206,21 @@ export interface Statements {
   unparseable: boolean;
 }
 
+/**
+ * Scrub, then rescan with plain strings backslash-escaped. With
+ * standard_conforming_strings off (set by this file, an earlier migration, or a
+ * role/database default) Postgres reads `'a\''` differently, so if the two
+ * scans disagree on where literals or comments end, fail closed.
+ */
+function scrubChecked(sql: string): Scrubbed {
+  const sc = scrub(sql);
+  if (!sc.unparseable && sql.includes('\\')) {
+    const alt = scrub(sql, true);
+    if (alt.unparseable || alt.masked !== sc.masked) sc.unparseable = true;
+  }
+  return sc;
+}
+
 const IS_DO = /^\s*do\b/i;
 // Statements whose string / dollar-quoted bodies are code: DO blocks and function,
 // procedure, trigger and rule definitions.
@@ -224,7 +243,7 @@ function split(sc: Scrubbed, nested: boolean): Statements {
           if (b.start < start || b.end > i) continue;
           const raw = clean.slice(b.start, b.end);
           const body = b.kind === 'dollar' ? raw : decodeLiteral(raw, b.kind === 'estring');
-          const inner = split(scrub(body), true);
+          const inner = split(scrubChecked(body), true);
           out.push(...inner.statements);
           // Only flag unparseable bodies that are certainly code: DO blocks and dollar quotes.
           if (inner.unparseable && (isDo || b.kind === 'dollar')) unparseable = true;
@@ -238,7 +257,7 @@ function split(sc: Scrubbed, nested: boolean): Statements {
 
 /** Split on `;` outside comments and quotes; executable bodies are expanded. */
 export function statements(sql: string): Statements {
-  return split(scrub(sql), false);
+  return split(scrubChecked(sql), false);
 }
 
 /** Identifier path pattern: `a`, `"A"`, `a."B"`, `"a"."b"`. */

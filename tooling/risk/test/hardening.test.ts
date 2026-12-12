@@ -485,3 +485,52 @@ describe('escalator hardening', () => {
     }
   });
 });
+
+describe('string-escaping settings (parser differential)', () => {
+  // With standard_conforming_strings off, Postgres reads 'a\'' as the string a'
+  // and runs the DROP; the standard scan would mask it inside one long string.
+  const sneaky = "SELECT 'a\\'' ; DROP TABLE users; -- '";
+
+  it('fails closed when plain strings tokenise differently with backslash escapes', async () => {
+    expect(await details(sneaky)).toContain('unparseable SQL');
+    expect(await details(`DO $$ BEGIN PERFORM 'a\\'' ; DROP TABLE users; -- '\n END $$;`)).toContain('unparseable SQL');
+  });
+
+  it.each([
+    'SET standard_conforming_strings = off;',
+    'SET LOCAL standard_conforming_strings TO off;',
+    "SELECT set_config('standard_conforming_strings', 'off', false);",
+    'ALTER DATABASE app SET standard_conforming_strings = off;',
+    'ALTER ROLE app SET "standard_conforming_strings" = off;',
+    "SET backslash_quote = 'on';",
+  ])('flags %s', async (sql) => {
+    expect((await details(sql)).join()).toMatch(/string escaping/);
+  });
+
+  it('leaves backslashes that read the same either way alone', async () => {
+    expect(await details("SELECT 'C:\\\\temp', 'a\\nb', E'x\\'y';")).toEqual([]);
+  });
+});
+
+describe('guardrailsRule: code-executing config', () => {
+  it.each(['.worktree.yml', '.worktree.yaml', '.pnpmfile.cjs', '.pnpmfile.js', 'products/x/.pnpmfile.mjs', '.npmrc', 'products/x/.npmrc'])(
+    'flags %s',
+    async (path) => {
+      expect(await runGuardrails([{ path, before: 'a', after: 'b' }])).toHaveLength(1);
+    },
+  );
+
+  it('does not flag lookalikes', async () => {
+    expect(await runGuardrails([{ path: 'docs/npmrc.md', after: 'x' }, { path: 'x.pnpmfile.cjs.bak', after: 'x' }])).toEqual([]);
+  });
+
+  it('flags root package.json pnpm block changes', async () => {
+    for (const [before, after] of [
+      [{}, { pnpm: { onlyBuiltDependencies: ['esbuild'] } }],
+      [{ pnpm: { patchedDependencies: { a: 'patches/a.patch' } } }, { pnpm: { patchedDependencies: { a: 'patches/b.patch' } } }],
+      [{ pnpm: { neverBuiltDependencies: [] } }, {}],
+    ]) {
+      expect(await runGuardrails([{ path: 'package.json', before: rootPkg(before as object), after: rootPkg(after as object) }])).toHaveLength(1);
+    }
+  });
+});

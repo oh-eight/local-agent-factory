@@ -149,6 +149,10 @@ const GUARDRAIL_PATHS = [
   /^\.github\//,
   /(?:^|\/)\.sops\.yaml$/,
   /^pnpm-workspace\.yaml$/,
+  // Run code or redirect installs: worktree setup hooks, pnpm hooks, registry/script config.
+  /(?:^|\/)\.worktree\.ya?ml$/,
+  /(?:^|\/)\.pnpmfile\.[cm]?js$/,
+  /(?:^|\/)\.npmrc$/,
 ];
 const PACKAGE_TURBO = /\/turbo\.jsonc?$/;
 
@@ -166,7 +170,8 @@ function pick(text: string, keys: string[]): string | null {
 /**
  * Any change to the controls themselves: the classifier, the merge queue, lint
  * and boundary config, Claude and GitHub config, SOPS config, the workspace
- * file, and the root package.json `scripts`. A package's turbo.json only counts
+ * file, worktree setup hooks, .pnpmfile, .npmrc, and the root package.json
+ * `scripts` and `pnpm` block. A package's turbo.json only counts
  * when its `tags` or `boundaries` change (the root one always counts).
  */
 export const guardrailsRule: Rule = async ({ files, read }) => {
@@ -177,9 +182,9 @@ export const guardrailsRule: Rule = async ({ files, read }) => {
       add('change to a control (guardrail) file');
       continue;
     }
-    const keys = PACKAGE_TURBO.test(f.path) ? ['tags', 'boundaries'] : f.path === 'package.json' ? ['scripts'] : undefined;
+    const keys = PACKAGE_TURBO.test(f.path) ? ['tags', 'boundaries'] : f.path === 'package.json' ? ['scripts', 'pnpm'] : undefined;
     if (!keys) continue;
-    const label = f.path === 'package.json' ? 'root package.json scripts' : 'package turbo.json tags/boundaries';
+    const label = f.path === 'package.json' ? 'root package.json scripts/pnpm' : 'package turbo.json tags/boundaries';
 
     const [before, after] = await Promise.all([
       f.status === 'A' ? Promise.resolve('{}') : readSafe(read, 'before', f.path),

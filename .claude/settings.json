@@ -56,7 +56,6 @@
       "Bash(bd unclaim *)",
       "Bash(bd close *)",
       "Bash(rg *)",
-      "Bash(fd *)",
       "Bash(node tooling/risk/src/cli.ts *)",
       "Bash(wt add *)",
       "Bash(wt cd *)",
@@ -77,7 +76,8 @@
     ],
     "ask": [
       "Bash(git push *)",
-      "Bash(wt remove *--force*)"
+      "Bash(wt remove *--force*)",
+      "Bash(git commit *-n*)"
     ],
     "deny": [
       "Bash(git push *--force*)",
@@ -113,7 +113,8 @@
       "Read(**/.env.staging)",
       "Read(**/.env.production)",
       "Read(**/.dev.vars*)",
-      "Read(~/.config/sops/**)"
+      "Read(~/.config/sops/**)",
+      "Bash(git *--output*)"
     ]
   }
 }

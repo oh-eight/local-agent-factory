@@ -104,6 +104,10 @@ export const migrationRule: Rule = async ({ files, read }) => {
 
     if (hasContractMarker(sql)) add('marked `-- contract`');
 
+    // These change how Postgres reads string literals (for this and every later
+    // migration and query), so the scanner can't vouch for anything after them.
+    if (/standard_conforming_strings|backslash_quote/i.test(sql)) add('changes string escaping (standard_conforming_strings / backslash_quote)');
+
     const parsed = statements(sql);
     if (parsed.unparseable) add('unparseable SQL');
 

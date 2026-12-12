@@ -26,6 +26,8 @@ Each hit is one reason. Reason `rule` ids are in backticks.
   - `CREATE [UNIQUE] INDEX` without `CONCURRENTLY`, unless the same file plainly creates that table (`CREATE TABLE IF NOT EXISTS` is no proof; names compare exactly, with unquoted parts case-folded and quoted parts exact; a schema-qualified target never matches a bare one)
   - `EXECUTE` (dynamic SQL cannot be scanned). Not counted: `GRANT/REVOKE ... EXECUTE`, `ALTER DEFAULT PRIVILEGES`, and `CREATE TRIGGER ... EXECUTE FUNCTION|PROCEDURE`
   - SQL it cannot tokenise: unterminated `'`, `"`, `E'`, `$tag$` or `/*`, or a stray `$` (`unparseable SQL`)
+  - any mention of `standard_conforming_strings` or `backslash_quote` (they change how Postgres reads string literals, here and in every later migration)
+  - SQL whose literal or comment boundaries change when plain `'..'` strings are read with backslash escapes (what Postgres does with `standard_conforming_strings` off, whoever set it), reported as `unparseable SQL`
 - The scanner understands `--` comments (ended by LF or CR), nested `/* */`, `'..'`, `E'..'` backslash escapes, `"..."`, and `$tag$..$tag$`. Comments and literals are masked, so a keyword inside one does not count and a quote in one cannot hide real code.
 - Bodies of `DO`, `CREATE [OR REPLACE] FUNCTION|PROCEDURE|TRIGGER|RULE` (dollar-quoted or string, including `DO '..'` and `DO E'..'`, with E-string escapes decoded) are re-scanned as code with strings unmasked. Other strings stay masked.
 - A deleted `.sql` migration, an unreadable one, any symlink / submodule / file-type change under `drizzle/`, and any file that is neither `*.sql` nor `drizzle/meta/*.json` are high.
@@ -62,7 +64,7 @@ For every modified `package.json` (not under `node_modules`), plus an added one 
 
 ### `guardrails`
 
-Any change to the controls themselves: `tooling/risk/**`, `tooling/mq/**`, `mq.json`, `.oxlintrc.json` (any depth), root `turbo.json`/`turbo.jsonc`, `.claude/**` (any depth), `.github/**`, any `.sops.yaml`, `pnpm-workspace.yaml`, the `scripts` of the root `package.json`, and the `tags` / `boundaries` of any package's `turbo.json` (key order and whitespace ignored; unreadable or unparseable is high).
+Any change to the controls themselves: `tooling/risk/**`, `tooling/mq/**`, `mq.json`, `.oxlintrc.json` (any depth), root `turbo.json`/`turbo.jsonc`, `.claude/**` (any depth), `.github/**`, any `.sops.yaml`, `pnpm-workspace.yaml`, any `.worktree.yml`/`.worktree.yaml`, `.pnpmfile.{js,cjs,mjs}` or `.npmrc`, the `scripts` and `pnpm` block of the root `package.json`, and the `tags` / `boundaries` of any package's `turbo.json` (key order and whitespace ignored; unreadable or unparseable is high).
 
 ## Escalator seam (`src/classify.ts`)
 
