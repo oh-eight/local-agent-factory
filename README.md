@@ -2,10 +2,87 @@
 
 Spec-driven agent pipeline for Claude Code: an orchestrator cuts a milestone into tasks with disjoint file ownership, implementers build one task each in their own git worktree, a fresh-context reviewer passes or fails each diff, a risk classifier flags dangerous changes for a security reviewer, and a local merge queue (`mq`) is the only thing that advances `main`.
 
+## How it flows
+
+```mermaid
+flowchart TD
+    OWNER(["Owner"])
+
+    subgraph PLAN["1. Plan"]
+        BP["blueprint<br/>open questions into ADRs"]
+        CL["cut-list<br/>plan + Beads graph,<br/>disjoint file ownership"]
+    end
+
+    subgraph BUILD["2. Build, in parallel"]
+        IMP["implementer x N<br/>one bead, one worktree<br/>test first, verify green"]
+    end
+
+    subgraph REVIEW["3. Review"]
+        OWN{"files inside<br/>owns?"}
+        REV["reviewer<br/>fresh context, diff only"]
+    end
+
+    subgraph MERGE["4. Merge"]
+        RISK{"risk<br/>classifier"}
+        SEC["security-reviewer<br/>read-only, never approves"]
+        Q["mq enqueue"]
+    end
+
+    subgraph MQ["5. mq run"]
+        M1["merge onto main<br/>throwaway worktree"]
+        M2["classify risk<br/>using main's classifier"]
+        M3["install + verify"]
+        M4["compare-and-swap main"]
+    end
+
+    MAIN[("main")]
+    POST["push + postMerge<br/>(your deploy)"]
+    SIGN(["owner signs off<br/>before production"])
+    BOUNCE["bounce<br/>back to the bead"]
+
+    OWNER --> BP --> CL -->|bd ready| IMP --> OWN
+    OWN -->|yes| REV
+    OWN -->|no| BOUNCE
+    REV -->|pass| RISK
+    REV -->|fail| BOUNCE
+    RISK -->|low| Q
+    RISK -->|high| SEC
+    SEC -->|no blocker| Q
+    SEC -->|blocker| BOUNCE
+    Q --> M1 --> M2 --> M3 --> M4 --> MAIN --> POST
+    M1 -->|conflict| BOUNCE
+    M3 -->|red| BOUNCE
+    M4 -.->|main moved: rebuild on new tip| M1
+    MAIN -.->|riskLevel high| SIGN
+    BOUNCE --> IMP
+
+    classDef human fill:#fde68a,stroke:#b45309,color:#1f2937
+    classDef agent fill:#dbeafe,stroke:#1d4ed8,color:#1f2937
+    classDef gate fill:#fee2e2,stroke:#b91c1c,color:#1f2937
+    classDef tool fill:#dcfce7,stroke:#15803d,color:#1f2937
+    class OWNER,SIGN human
+    class BP,CL,IMP agent
+    class OWN,REV,RISK,SEC gate
+    class Q,M1,M2,M3,M4,MAIN,POST tool
+    class BOUNCE gate
 ```
-blueprint ──► cut-list ──► build (N in parallel) ──► review ──► merge ──► mq ──► main
- (human)      (beads)       implementer               reviewer   risk + security-reviewer
-```
+
+Yellow is a human, blue is an agent doing work, red is a gate that can send work back, green is deterministic tooling.
+
+| Step | Who | What it does | If it fails |
+|---|---|---|---|
+| **blueprint** | Owner + Claude, interactive | Resolves every **verify** / **open question** item in the milestone's spec into an ADR in `docs/adr/`. Nothing gets built past an unresolved item. | Orchestrator stops and asks the owner to run it. |
+| **cut-list** | Orchestrator | Writes `docs/plans/<scope>-<milestone>.md` and a Beads epic: one bead per task, each with disjoint `owns` globs, named acceptance tests and dependencies. Lands as a docs branch through `mq`. | Overlapping ownership or open items: stop, tell the owner. |
+| **build** | `implementer` × N (sonnet) | Orchestrator spawns one per ready bead (`bd ready`). Each claims its bead, makes a worktree (`wt add`), writes a failing test, writes the code, runs verify until green, then reports `ready_for_review`. | Needs a file outside `owns` or hits an open question: reports `blocked`. |
+| **ownership check** | Orchestrator, deterministic | `git diff --name-only main...<branch>` against the bead's `owns` globs. | Any file outside `owns`: bounce. |
+| **review** | `reviewer` (sonnet, no shell) | Fresh context. Gets the diff, `CLAUDE.md` and the checklist, never the implementer's reasoning. Returns pass/fail JSON pinned to the head sha. | `fail`: bounce with findings. |
+| **risk pre-check** | `merge` skill + `tooling/risk` | Classifies `main..<branch>` as low or high (migrations, auth/billing, infra, secrets, major bumps, guardrail files). Informs, never blocks. | Classifier missing: treated as high. |
+| **security review** | `security-reviewer` (opus, read-only) | Runs only on high risk. Line-by-line security and compliance pass. Never approves anything. | `blocker` finding: bounce. Otherwise enqueue anyway and report to the owner. |
+| **mq run** | `tooling/mq` | Merges the branch onto `main` in a throwaway worktree, classifies it with the classifier from `main` (so a branch can't rewrite its own judge), runs install + verify, then compare-and-swaps `main`. | Conflict or red verify: rejected, bounce. `main` moved underneath: rebuild on the new tip. |
+| **land** | `mq` | Syncs the main worktree, pushes in the background, runs `postMergeCommand` (your deploy). Orchestrator closes the bead and removes the worktree. | A failed hook is a warning: `main` already moved. |
+| **sign-off** | Owner | High-risk merges land on `main`, but production waits for the owner. | — |
+
+A **bounce** unclaims the bead and comments the findings on it, and the implementer picks it up again in the same worktree. After two bounces the orchestrator stops and tells the owner.
 
 ## What's in here
 
