@@ -3,13 +3,13 @@
 // Ownership check, full diff, round delta diff, risk level, worktree path, head sha.
 // Prints one JSON line so the orchestrator's context grows by ~300 tokens, not five tool results.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 // Exit 0: ready for a reviewer. 1: owns_breach non-empty. 2: bad input or a failed git/bd/classifier call (JSON {ok:false,error}).
-const USAGE = 'usage: review-prep --bead <id> --branch <b> [--owns <glob,glob>] [--repo <path>] [--base main] [--no-risk]';
+const USAGE = 'usage: review-prep --bead <id> --branch <b> --round <n> [--prev <sha, round 2+>] [--owns <glob,glob>] [--repo <path>] [--base main] [--no-risk]';
 
 type Out = {
   bead: string;
@@ -122,7 +122,7 @@ function isAncestor(repo: string, a: string, b: string): boolean {
   }
 }
 
-export function prep(opts: { repo: string; bead: string; branch: string; base: string; owns?: string[]; risk: boolean }): Out {
+export function prep(opts: { repo: string; bead: string; branch: string; base: string; owns?: string[]; risk: boolean; round?: number; prev?: string }): Out {
   const { repo, bead, branch, base } = opts;
   checkInputs(bead, branch, base);
   const common = git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim();
@@ -143,12 +143,27 @@ export function prep(opts: { repo: string; bead: string; branch: string; base: s
   const stateFile = join(scratch, `${bead}.rounds.json`);
   const heads = existsSync(stateFile) ? readHeads(readFileSync(stateFile, 'utf8')) : [];
   const isNew = heads[heads.length - 1] !== head;
+  const round = isNew ? heads.length + 1 : heads.length;
+  const prevReviewed = isNew ? heads[heads.length - 1] : heads[heads.length - 2];
+  // The orchestrator counts rounds from its own bounces. A rounds file that disagrees was written by
+  // someone else (an implementer running review-prep on a head it wants skipped): fail closed.
+  if (opts.round !== undefined && round !== opts.round) {
+    throw new Error(
+      `round mismatch: rounds file says ${round}, orchestrator expects ${opts.round}; delete ${stateFile} so the reviewer reads the whole diff, and tell the owner`,
+    );
+  }
+  // From round 2 the orchestrator names the head its last reviewer saw. That, not the rounds file,
+  // is the delta base; a file that disagrees was edited by someone else.
+  if (opts.round !== undefined && opts.round > 1) {
+    if (!opts.prev || !/^[0-9a-f]{40}$/.test(opts.prev)) throw new Error('round 2+ needs --prev <full sha the last reviewer saw>');
+    if (prevReviewed !== opts.prev) {
+      throw new Error(`rounds file disagrees with --prev; delete ${stateFile} so the reviewer reads the whole diff, and tell the owner`);
+    }
+  }
   if (isNew && breach.length === 0) {
     heads.push(head);
     writeFileSync(stateFile, JSON.stringify(heads));
   }
-  const round = isNew && breach.length > 0 ? heads.length + 1 : heads.length;
-  const prevReviewed = isNew ? heads[heads.length - (breach.length === 0 ? 2 : 1)] : heads[heads.length - 2];
   let delta: string | null = null;
   // The previous head must be in this head's history (rework merges main, never rewrites); otherwise
   // the rounds file is stale or tampered with and the reviewer reads the whole diff instead.
@@ -198,6 +213,8 @@ function main(argv: string[]): number {
         repo: { type: 'string' },
         base: { type: 'string', default: 'main' },
         'no-risk': { type: 'boolean', default: false },
+        round: { type: 'string' },
+        prev: { type: 'string' },
       },
       strict: true,
     }));
@@ -205,7 +222,8 @@ function main(argv: string[]): number {
     process.stdout.write(`${JSON.stringify({ ok: false, error: `${(err as Error).message}; ${USAGE}` })}\n`);
     return 2;
   }
-  if (!values.bead || !values.branch) {
+  const round = Number(values.round);
+  if (!values.bead || !values.branch || !Number.isInteger(round) || round < 1) {
     process.stdout.write(`${JSON.stringify({ ok: false, error: USAGE })}\n`);
     return 2;
   }
@@ -218,6 +236,8 @@ function main(argv: string[]): number {
       base: values.base!,
       owns: values.owns ? splitGlobs(values.owns) : undefined,
       risk: !values['no-risk'],
+      round,
+      prev: values.prev,
     });
   } catch (err) {
     const e = err as { stderr?: string; message?: string };
@@ -228,4 +248,4 @@ function main(argv: string[]): number {
   return out.owns_breach.length ? 1 : 0;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) process.exit(main(process.argv.slice(2)));
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) process.exit(main(process.argv.slice(2)));

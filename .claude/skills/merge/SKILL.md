@@ -22,7 +22,7 @@ If the classifier is missing, treat as `high`. **High lands on `main`, but produ
 
 The orchestrator's `review-prep` output already carries this result (`risk`) and the diff path; reuse it when its `head_sha` is still the branch head. A missing or `null` `risk` counts as `high`.
 
-- **high:** write the diff to `.worktrees/.scratch/<id>.diff` (`review-prep` already did), spawn `security-reviewer` (its own spawn, never folded into the reviewer) with branch, head sha, worktree path, diff path and the classifier reasons. A `blocker` finding bounces the bead (step 4, Rejected) and you stop. Otherwise continue and enqueue anyway.
+- **high:** write the diff to `.worktrees/.scratch/<id>.diff` (`review-prep` already did), spawn `security-reviewer` (its own spawn, never folded into the reviewer) with branch, head sha, worktree path, diff path and the classifier reasons; from the second security round on, also `review-prep`'s `delta_diff` and the previous security findings. A `blocker` finding bounces the bead (step 4, Rejected) and you stop. Otherwise continue and enqueue anyway.
 - Never wait on the owner before enqueuing. Report to them after: branch, reasons, security findings, production held.
 
 ## 3. Enqueue and run
@@ -32,13 +32,13 @@ mq enqueue <branch> --json     # {"branch","position","alreadyQueued"}
 mq run --json
 ```
 
-When `pushCommand` is set, mq pushes in the background after each merge. Run `node tooling/loop/src/loop.ts push-mark` right before `mq run` (it prints `{"ok":true,"mark":N}`), and after it call `node tooling/loop/src/loop.ts await-push <N> <number of merged results>` once instead of watching `push.log`. It blocks up to 2 minutes until those pushes have their `[exit N]` lines, fetches, and prints `unpushed` (0 means pushed), `last_exit` and a redacted log tail. A timeout (`ok:false`) or a non-zero `last_exit`: stop and tell the owner. Never force-push.
+When `pushCommand` is set, mq pushes in the background after each merge. Run `node tooling/loop/src/loop.ts push-mark` right before `mq run` (it prints `{"ok":true,"mark":N}`), and after it call `node tooling/loop/src/loop.ts await-push <N> <number of merged results>` once instead of watching `push.log`. It blocks up to 2 minutes until those pushes have their `[exit N]` lines, fetches, and prints `unpushed` (0 means pushed), `last_exit` and a redacted log tail. Any `ok:false` (a timeout, or `unpushed` above 0) or a non-zero `last_exit`: stop and tell the owner. Never force-push.
 
 `run` exits 0 (all landed or skipped) or 1 (a branch was rejected or left queued). Stdout is one JSON: `{"results":[...],"casRetries":n,"error"?}`. Find your branch in `results[]` by `.branch` (it may process others first). Exit 2 with `{"error"}` (dirty main worktree, failed resume hook, interrupted): stop and tell the owner, change nothing. `mq status --json` shows queue and lock holder. The lock is `<git-common-dir>/mq/lock`; never delete it.
 
 ## 4. Outcomes by `status`
 
-- **merged:** note `new`. mq's `riskLevel` is authoritative: if `high` (even when the pre-check said low), spawn `security-reviewer` on `<base>..<new>` if not yet run, and tell the owner production is held, with `risk` reasons. Show `warnings` and a failed `postMerge` to the owner. Then `node tooling/loop/src/loop.ts land <id> <new>` (bd close + wt remove).
+- **merged:** note `new`. mq's `riskLevel` is authoritative: if `high` (even when the pre-check said low), spawn `security-reviewer` on `<base>..<new>` if not yet run, and tell the owner production is held, with `risk` reasons. Show `warnings` and a failed `postMerge` to the owner. Then `node tooling/loop/src/loop.ts land <id> <new>` (bd close + wt remove). A docs branch has no bead: `wt remove <branch>` instead.
 - **rejected:** read `step` (`resolve`, `merge`, `install`, `verify`), `command`, `exitCode`, `output`. Bounce to the bead:
   ```bash
   bd unclaim <id>

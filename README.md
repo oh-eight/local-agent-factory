@@ -74,7 +74,7 @@ Yellow is a human, blue is an agent doing work, red is a gate that can send work
 | **blueprint** | Owner + Claude, interactive | Resolves every **verify** / **open question** item in the milestone's spec into an ADR in `docs/adr/`. Nothing gets built past an unresolved item. | Orchestrator stops and asks the owner to run it. |
 | **cut-list** | Orchestrator | Writes `docs/plans/<scope>-<milestone>.md` and a Beads epic: one bead per task, each with disjoint `owns` globs, named acceptance tests and dependencies. Lands as a docs branch through `mq`. | Overlapping ownership or open items: stop, tell the owner. |
 | **build** | `implementer` × N (sonnet) | Orchestrator spawns one per ready bead (`bd ready`). Each claims its bead, makes a worktree (`wt add`), writes a failing test, writes the code, runs verify until green, then reports `ready_for_review`. | Needs a file outside `owns` or hits an open question: reports `blocked`. |
-| **ownership check** | Orchestrator, deterministic | `git diff --name-only main...<branch>` against the bead's `owns` globs. | Any file outside `owns`: bounce. |
+| **ownership check** | Orchestrator, deterministic | `tooling/loop/src/review-prep.ts` lists `main...<branch>` (no rename detection) against the bead's `owns` globs, and writes the full and round-delta diffs. | Any file outside `owns`: bounce. |
 | **review** | `reviewer` (sonnet, no shell) | Fresh context. Gets the diff, `CLAUDE.md` and the checklist, never the implementer's reasoning. Returns pass/fail JSON pinned to the head sha. | `fail`: bounce with findings. |
 | **risk pre-check** | `merge` skill + `tooling/risk` | Classifies `main..<branch>` as low or high (migrations, auth/billing, infra, secrets, major bumps, guardrail files). Informs, never blocks. | Classifier missing: treated as high. |
 | **security review** | `security-reviewer` (opus, read-only) | Runs only on high risk. Line-by-line security and compliance pass. Never approves anything. | `blocker` finding: bounce. Otherwise enqueue anyway and report to the owner. |
@@ -118,16 +118,18 @@ A **bounce** unclaims the bead and comments the findings on it, and the implemen
 
 ## Running the loop (cost rules)
 
-Measured on the first real run of this kit (about 6,000 model calls): most of the waste was structural, not model choice.
+Observed in one project's runs: most of the waste was structural, not model choice.
 
 - **Start from the main worktree root**: `tooling/loop/drive.sh` (any args go to `claude`). Claude Code only loads `.claude/agents` from the session's cwd; from anywhere else every subagent becomes a general-purpose stand-in carrying every connected MCP tool schema, on the wrong model. The orchestrator also runs `loop.ts preflight` and refuses general-purpose stand-ins.
-- **Fresh spawn every round.** Never SendMessage or resume a subagent that has handed back: it re-reads its whole earlier context on every call. Rework rounds were over 40% of implementer spend.
+- **Fresh spawn every round.** Never SendMessage or resume a subagent that has handed back: it re-reads its whole earlier context on every call.
 - **Review and security review are separate spawns** with no `model` override; security runs only on high risk. A round-2+ reviewer gets `review-prep`'s delta diff plus the previous findings and reads the delta in full.
 - **Bookkeeping through `tooling/loop`**: `review-prep` before each review, `push-mark`/`await-push` around `mq run` instead of polling `push.log`, `land` after a merge (refuses a sha not on `main` or a branch with unmerged commits).
 - **Implementer self-check** (`build` step 5b) for the finding classes that cost the most rounds; append your project's own.
 - **Barrel files** are shared files in `cut-list`; optionally `merge=union` (`gitattributes.example`).
-- `.claude/settings.json` ships no allow rule for `node tooling/loop/src/*`: add `Bash(node tooling/loop/src/review-prep.ts *)` and `Bash(node tooling/loop/src/loop.ts *)` if you don't want a prompt per call.
-- Known gap: the round state in `.worktrees/.scratch/<bead>.rounds.json` and a bead's `owns` are writable by the implementer. `review-prep` only accepts a previous head that is an ancestor of the current one; denying implementers writes to `.worktrees/.scratch` closes the rest.
+- `tooling/loop` assumes the non-bare layout the kit ships (`git_dir: .git`, `main` checked out at the repo root). With a `.bare` layout, `drive.sh` and `preflight` refuse to run.
+- The unattended loop prompts on every `tooling/loop` call until you add the allow rules below.
+- `.claude/settings.json` ships no allow rule for `node tooling/loop/src/*`. `Bash(node tooling/loop/src/loop.ts *)` is safe to allow (`land` is stricter than the `bd close` / `wt remove` already allowed). Before allowing `review-prep.ts`, deny its test-only flags (`Bash(node tooling/loop/src/review-prep.ts *--owns*)`, `*--no-risk*`, `*--repo*`, `*--base*`): `--owns '**'` switches the ownership check off.
+- Known gap: the round state in `.worktrees/.scratch/<bead>.rounds.json` and a bead's `owns` are writable by the implementer (it has Bash and `bd update`). `review-prep` takes the delta base from the orchestrator (`--round`, and `--prev` = the head its last reviewer saw), fails closed when the rounds file disagrees, and requires the base to be an ancestor of the current head, so a tampered rounds file can't narrow the delta. A widened `owns` still gets through. Closing that needs permissions the kit can't set for you: deny implementer writes to `.worktrees/.scratch` and `bd update --metadata/--design`, or snapshot `owns` at cut-list time.
 
 ## Adapting
 

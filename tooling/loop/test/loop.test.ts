@@ -115,7 +115,7 @@ describe('await-push', () => {
 describe('land', () => {
   it('refuses bad ids and shas before touching bd', () => {
     expect(land(repo, '../x', 'abcdef1')).toMatchObject({ ok: false, error: expect.stringMatching(/bad bead/) });
-    expect(land(repo, 'il-x.1', '--force')).toMatchObject({ ok: false, error: expect.stringMatching(/bad sha/) });
+    expect(land(repo, 'ex-x.1', '--force')).toMatchObject({ ok: false, error: expect.stringMatching(/bad sha/) });
   });
   it('closes the bead and removes the worktree only for a sha on main', () => {
     const bin = join(base, 'stubs');
@@ -130,11 +130,11 @@ describe('land', () => {
       git(repo, 'commit', '-q', '--allow-empty', '-m', 'not merged');
       const sideSha = git(repo, 'rev-parse', 'HEAD');
       git(repo, 'checkout', '-q', 'main');
-      expect(land(repo, 'il-x.1', sideSha)).toMatchObject({ ok: false, error: expect.stringMatching(/not on main/) });
+      expect(land(repo, 'ex-x.1', sideSha)).toMatchObject({ ok: false, error: expect.stringMatching(/not on main/) });
       expect(existsSync(calls)).toBe(false);
       const mainSha = git(repo, 'rev-parse', 'main');
-      expect(land(repo, 'il-x.1', mainSha)).toEqual({ ok: true, bead: 'il-x.1', closed: mainSha, worktree_removed: false });
-      expect(readFileSync(calls, 'utf8')).toBe(`bd close il-x.1 -r ${mainSha}\nwt remove t/il-x.1\n`);
+      expect(land(repo, 'ex-x.1', mainSha)).toEqual({ ok: true, bead: 'ex-x.1', closed: mainSha, worktree_removed: false });
+      expect(readFileSync(calls, 'utf8')).toBe(`bd close ex-x.1 -r ${mainSha}\nwt remove t/ex-x.1\n`);
     } finally {
       process.env.PATH = oldPath;
     }

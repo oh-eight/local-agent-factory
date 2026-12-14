@@ -7,8 +7,9 @@
 //   loop.ts await-push <mark> <n> [seconds]  block (default 120 s) until n pushes after mark have their [exit N] lines
 //   loop.ts land <bead> <sha>       bd close + wt remove after mq merged
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const AGENTS = ['implementer', 'reviewer', 'security-reviewer'] as const;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -83,6 +84,9 @@ export async function awaitPush(cwd: string, mark: number, expected: number, sec
     const st = pushState(text);
     const headers = st.exits.length + st.pending;
     if (st.settled && headers >= expected) {
+      // No remote, or nothing was pushed (pushCommand ""): report the local state only.
+      const remotes = sh('git', ['remote'], cwd).split('\n');
+      if (!remotes.includes('origin')) return { ok: expected === 0, unpushed: null, last_exit: null, tail: [], note: 'no origin remote' };
       sh('git', ['fetch', '-q', 'origin'], cwd);
       const unpushed = sh('git', ['rev-list', 'origin/main..main'], cwd).split('\n').filter(Boolean).length;
       return { ok: unpushed === 0, unpushed, last_exit: st.exits.at(-1) ?? null, tail: text.trim().split('\n').slice(-6).map(redact) };
@@ -144,4 +148,4 @@ async function main(argv: string[]): Promise<number> {
   return out.ok ? 0 : 1;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) process.exit(await main(process.argv.slice(2)));
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) process.exit(await main(process.argv.slice(2)));
