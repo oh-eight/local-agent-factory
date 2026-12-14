@@ -207,6 +207,10 @@ describe('guardrailsRule: more controls', () => {
     '.sops.yaml',
     'ops/secrets/.sops.yaml',
     'pnpm-workspace.yaml',
+    '.gitattributes',
+    'packages/core/.gitattributes',
+    'tooling/loop/src/review-prep.ts',
+    'tooling/loop/drive.sh',
   ])('flags %s', async (path) => {
     expect(await runGuardrails([{ path, before: 'a', after: 'b' }])).toHaveLength(1);
   });

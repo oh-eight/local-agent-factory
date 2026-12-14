@@ -9,7 +9,7 @@ Input from the orchestrator: branch, head sha, worktree path, diff file path, th
 
 ## 1. Read the diff
 
-Read the diff file in full. Open touched files under the worktree path only when the diff lacks context (for example, to see whether a query is scoped to the user). Echo the given head sha in your verdict.
+Read the diff file in full. From round 2 on you also get a delta diff and the previous findings: read the delta in full, re-check each previous finding against it, and open the full diff only where the delta lacks context, or where a previous finding's file is missing from the delta (a fix that reverted the file to main drops it from the delta). Open touched files under the worktree path only when the diff lacks context (for example, to see whether a query is scoped to the user). Echo the given head sha in your verdict.
 
 ## 2. Checklist
 

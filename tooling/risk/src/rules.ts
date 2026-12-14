@@ -142,6 +142,8 @@ export const majorBumpRule: Rule = async ({ files, read }) => {
 const GUARDRAIL_PATHS = [
   /^tooling\/risk\//,
   /^tooling\/mq\//,
+  /^tooling\/loop\//,
+  /(?:^|\/)\.gitattributes$/,
   /^mq\.json$/,
   /(?:^|\/)\.oxlintrc\.json$/,
   /^turbo\.jsonc?$/,

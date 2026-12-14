@@ -1,0 +1,15 @@
+{
+  "name": "agent-loop",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Orchestrator helpers: review-prep, preflight, push-mark/await-push, land. One JSON line per call.",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "vitest": "5.1.2"
+  }
+}

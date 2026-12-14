@@ -101,6 +101,8 @@ A **bounce** unclaims the bead and comments the findings on it, and the implemen
 | `CLAUDE.workflow.md` | paste into `CLAUDE.md` | `## Agent workflow` block: owner, verify command, high-risk paths, etc. Every agent and skill reads this. |
 | `tooling/mq/` | `tooling/mq/` | The merge queue. Go 1.25, stdlib only. Full docs in its README. |
 | `tooling/risk/` | `tooling/risk/` | Deterministic risk classifier. Node 24 (runs `.ts` directly), no runtime deps. |
+| `tooling/loop/` | `tooling/loop/` | Orchestrator helpers, one JSON line per call. `drive.sh` starts the orchestrator from the main worktree root after a preflight. `src/review-prep.ts`: ownership check, full and round-delta diff, head sha, worktree and risk in one call. `src/loop.ts`: `preflight`, `push-mark`, `await-push`, `land`. Node 24, no runtime deps; uses `tooling/risk` for the risk level. |
+| `gitattributes.example` | lines into `.gitattributes` | Optional `merge=union` for append-only barrel files. |
 | `mq.json.example` | `mq.json` at repo root | mq config. Only needed if you're not on pnpm or paths differ. |
 | `.worktree.yml` | repo root | `wt` config: worktrees in `.worktrees/`, runs `pnpm install` on create. |
 
@@ -110,9 +112,22 @@ A **bounce** unclaims the bead and comments the findings on it, and the implemen
 2. **wt** (worktree CLI, https://github.com/bkildow/wt-cli): `go install github.com/bkildow/wt-cli/...@latest` or per its README. Copy `.worktree.yml`; change `setup:` if you're not on pnpm.
 3. **mq**: `cd tooling/mq && go build -o bin/mq ./cmd/mq`, then put `bin/mq` on PATH or leave it (the `merge` skill falls back to `tooling/mq/bin/mq`). `go test ./...` should be green.
 4. **Risk classifier**: needs Node 24+. Tests use vitest (`pnpm add -D vitest @types/node` in that package if you want them).
-5. **rg** and **fd**: the skills use them.
+5. **rg** and **fd**: the skills use them. **Loop helpers** (`tooling/loop`): Node 24+, same test setup as the classifier.
 6. `.gitignore`: add `.worktrees`, `tooling/mq/bin/`, and whatever `bd init` asks for.
 7. Paste `CLAUDE.workflow.md` into `CLAUDE.md` and fill in the blanks. Create `docs/specs/`, `docs/adr/`, `docs/plans/`, `docs/progress/`.
+
+## Running the loop (cost rules)
+
+Measured on the first real run of this kit (about 6,000 model calls): most of the waste was structural, not model choice.
+
+- **Start from the main worktree root**: `tooling/loop/drive.sh` (any args go to `claude`). Claude Code only loads `.claude/agents` from the session's cwd; from anywhere else every subagent becomes a general-purpose stand-in carrying every connected MCP tool schema, on the wrong model. The orchestrator also runs `loop.ts preflight` and refuses general-purpose stand-ins.
+- **Fresh spawn every round.** Never SendMessage or resume a subagent that has handed back: it re-reads its whole earlier context on every call. Rework rounds were over 40% of implementer spend.
+- **Review and security review are separate spawns** with no `model` override; security runs only on high risk. A round-2+ reviewer gets `review-prep`'s delta diff plus the previous findings and reads the delta in full.
+- **Bookkeeping through `tooling/loop`**: `review-prep` before each review, `push-mark`/`await-push` around `mq run` instead of polling `push.log`, `land` after a merge (refuses a sha not on `main` or a branch with unmerged commits).
+- **Implementer self-check** (`build` step 5b) for the finding classes that cost the most rounds; append your project's own.
+- **Barrel files** are shared files in `cut-list`; optionally `merge=union` (`gitattributes.example`).
+- `.claude/settings.json` ships no allow rule for `node tooling/loop/src/*`: add `Bash(node tooling/loop/src/review-prep.ts *)` and `Bash(node tooling/loop/src/loop.ts *)` if you don't want a prompt per call.
+- Known gap: the round state in `.worktrees/.scratch/<bead>.rounds.json` and a bead's `owns` are writable by the implementer. `review-prep` only accepts a previous head that is an ancestor of the current one; denying implementers writes to `.worktrees/.scratch` closes the rest.
 
 ## Adapting
 
