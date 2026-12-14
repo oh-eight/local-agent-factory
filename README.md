@@ -129,7 +129,8 @@ Observed in one project's runs: most of the waste was structural, not model choi
 - `tooling/loop` assumes the non-bare layout the kit ships (`git_dir: .git`, `main` checked out at the repo root). With a `.bare` layout, `drive.sh` and `preflight` refuse to run.
 - The unattended loop prompts on every `tooling/loop` call until you add the allow rules below.
 - `.claude/settings.json` ships no allow rule for `node tooling/loop/src/*`. `Bash(node tooling/loop/src/loop.ts *)` is safe to allow (`land` is stricter than the `bd close` / `wt remove` already allowed). Before allowing `review-prep.ts`, deny its test-only flags (`Bash(node tooling/loop/src/review-prep.ts *--owns*)`, `*--no-risk*`, `*--repo*`, `*--base*`): `--owns '**'` switches the ownership check off.
-- Known gap: the round state in `.worktrees/.scratch/<bead>.rounds.json` and a bead's `owns` are writable by the implementer (it has Bash and `bd update`). `review-prep` takes the delta base from the orchestrator (`--round`, and `--prev` = the head its last reviewer saw), fails closed when the rounds file disagrees, and requires the base to be an ancestor of the current head, so a tampered rounds file can't narrow the delta. A widened `owns` still gets through. Closing that needs permissions the kit can't set for you: deny implementer writes to `.worktrees/.scratch` and `bd update --metadata/--design`, or snapshot `owns` at cut-list time.
+- The round delta has no state file: the orchestrator passes `--prev`, the head its last reviewer saw, and `review-prep` refuses a base outside the branch's history. Nothing the implementer writes decides what a reviewer reads in full.
+- Known gap: a bead's `owns` is writable by the implementer (`bd update` is allowed). Closing that needs permissions the kit can't set for you: deny implementers `bd update --metadata/--design`, or snapshot `owns` at cut-list time.
 
 ## Adapting
 

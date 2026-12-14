@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { checkInputs, globToRegExp, ownsBreach, prep, readHeads, splitGlobs } from '../src/review-prep.ts';
+import { checkInputs, globToRegExp, ownsBreach, prep, splitGlobs } from '../src/review-prep.ts';
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'review-prep.ts');
 
@@ -55,11 +55,6 @@ describe('owns globs', () => {
   it('splits comma lists but keeps brace alternatives together', () => {
     expect(splitGlobs('packages/db/src/{client,schema}.ts, tests/**')).toEqual(['packages/db/src/{client,schema}.ts', 'tests/**']);
   });
-  it('rounds file must be a list of full SHAs', () => {
-    expect(readHeads(JSON.stringify(['a'.repeat(40)]))).toHaveLength(1);
-    expect(() => readHeads('{"x":1}')).toThrow(/full SHAs/);
-    expect(() => readHeads(JSON.stringify(['--output=x']))).toThrow(/full SHAs/);
-  });
   it('reports files outside owns', () => {
     expect(ownsBreach(['a/x.ts', 'b/y.ts'], ['a/**'])).toEqual(['b/y.ts']);
   });
@@ -75,9 +70,11 @@ describe('input checks', () => {
 });
 
 describe('prep', () => {
-  it('round 1: full diff, no delta, no breach', () => {
+  let r1x = '';
+  it('no --prev: full diff, no delta, no breach', () => {
     const out = prep({ repo, bead: 'ex-x.1', branch: 't/ex-x.1', base: 'main', owns: ['packages/core/src/cluster/**', 'tests/cluster*.test.ts'], risk: false });
-    expect(out.round).toBe(1);
+    r1x = out.head_sha;
+    expect(out.prev).toBeNull();
     expect(out.delta_diff).toBeNull();
     expect(out.owns_breach).toEqual([]);
     expect(out.files).toBe(2);
@@ -85,12 +82,7 @@ describe('prep', () => {
     expect(out.head_sha).toBe(git('rev-parse', 't/ex-x.1').trim());
   });
 
-  it('same head again stays on the same round', () => {
-    const out = prep({ repo, bead: 'ex-x.1', branch: 't/ex-x.1', base: 'main', owns: ['**'], risk: false });
-    expect(out.round).toBe(1);
-  });
-
-  it('new head: round 2 with a delta diff of only the new commit', () => {
+  it('--prev: a delta diff of only the commits since that head', () => {
     git('checkout', '-q', 't/ex-x.1');
     write('packages/core/src/cluster/c.ts', 'export const c = 2;\n');
     write('packages/core/src/index.ts', 'export * from "./cluster/c.js";\n');
@@ -98,8 +90,8 @@ describe('prep', () => {
     git('add', '.');
     git('commit', '-qm', 'r2b');
     git('checkout', '-q', 'main');
-    const out = prep({ repo, bead: 'ex-x.1', branch: 't/ex-x.1', base: 'main', owns: ['packages/core/src/cluster/**', 'tests/**', 'packages/core/src/index.ts'], risk: false });
-    expect(out.round).toBe(2);
+    const out = prep({ repo, bead: 'ex-x.1', branch: 't/ex-x.1', base: 'main', owns: ['packages/core/src/cluster/**', 'tests/**', 'packages/core/src/index.ts'], risk: false, prev: r1x });
+    expect(out.prev).toBe(r1x);
     expect(out.delta_diff).not.toBeNull();
     const delta = readFileSync(out.delta_diff!, 'utf8');
     expect(delta).toContain('export const c = 2');
@@ -107,25 +99,24 @@ describe('prep', () => {
     expect(out.owns_breach).toEqual([]);
   });
 
-  it('a head that breached ownership never becomes a delta base', () => {
+  it('a breach writes no delta, and --prev must be a full sha in the branch history', () => {
     const owns = ['packages/core/src/cluster/**', 'tests/**', 'packages/core/src/index.ts'];
     git('checkout', '-q', '-b', 't/ex-y.1', 'main');
     write('packages/core/src/cluster/y.ts', 'export const y = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'clean');
+    const clean = git('rev-parse', 'HEAD').trim();
     write('packages/db/src/schema.ts', 'stray\n');
     git('add', '.');
     git('commit', '-qm', 'breach');
     git('checkout', '-q', 'main');
-    const a = prep({ repo, bead: 'ex-y.1', branch: 't/ex-y.1', base: 'main', owns, risk: false });
+    const a = prep({ repo, bead: 'ex-y.1', branch: 't/ex-y.1', base: 'main', owns, risk: false, prev: clean });
     expect(a.owns_breach).toEqual(['packages/db/src/schema.ts']);
-    git('checkout', '-q', 't/ex-y.1');
-    git('rm', '-q', 'packages/db/src/schema.ts');
-    git('commit', '-qm', 'fix breach');
-    git('checkout', '-q', 'main');
-    const b = prep({ repo, bead: 'ex-y.1', branch: 't/ex-y.1', base: 'main', owns, risk: false });
-    expect(b.owns_breach).toEqual([]);
-    expect(b.round).toBe(1);
-    expect(b.delta_diff).toBeNull();
-    expect(b.owns_source).toBe('flag');
+    expect(a.delta_diff).toBeNull();
+    expect(a.owns_source).toBe('flag');
+    expect(() => prep({ repo, bead: 'ex-y.1', branch: 't/ex-y.1', base: 'main', owns, risk: false, prev: 'abc' })).toThrow(/40-hex/);
+    const other = git('rev-parse', 't/ex-x.1').trim();
+    expect(() => prep({ repo, bead: 'ex-y.1', branch: 't/ex-y.1', base: 'main', owns, risk: false, prev: other })).toThrow(/not in t\/ex-y.1's history/);
   });
 
   it('a rename out of unowned territory is a breach', () => {
@@ -142,43 +133,6 @@ describe('prep', () => {
     expect(out.owns_breach).toEqual(['packages/db/src/schema.ts']);
   });
 
-  it('fails closed when the rounds file disagrees with the orchestrator\'s round', () => {
-    const owns = ['packages/core/src/cluster/**', 'tests/**', 'packages/core/src/index.ts'];
-    git('checkout', '-q', '-b', 't/ex-h.1', 'main');
-    write('packages/core/src/cluster/h.ts', 'export const hidden = 1;\n');
-    git('add', '.');
-    git('commit', '-qm', 'change to hide');
-    // the implementer runs review-prep itself on this head, then adds a benign commit
-    prep({ repo, bead: 'ex-h.1', branch: 't/ex-h.1', base: 'main', owns, risk: false });
-    write('tests/h.test.ts', 'test\n');
-    git('add', '.');
-    git('commit', '-qm', 'benign');
-    git('checkout', '-q', 'main');
-    expect(() => prep({ repo, bead: 'ex-h.1', branch: 't/ex-h.1', base: 'main', owns, risk: false, round: 1 })).toThrow(/round mismatch/);
-    const r = spawnSync('node', [CLI, '--repo', repo, '--bead', 'ex-h.1', '--branch', 't/ex-h.1', '--owns', owns.join(','), '--no-risk'], { encoding: 'utf8' });
-    expect(r.status).toBe(2); // --round is required on the CLI
-  });
-
-  it('round 2+ takes its delta base from --prev, and a rounds file that disagrees fails closed', () => {
-    const owns = ['packages/core/src/cluster/**', 'tests/**'];
-    git('checkout', '-q', '-b', 't/ex-p.1', 'main');
-    write('packages/core/src/cluster/p.ts', 'export const p = 1;\n');
-    git('add', '.');
-    git('commit', '-qm', 'r1');
-    const r1 = git('rev-parse', 'HEAD').trim();
-    git('checkout', '-q', 'main');
-    prep({ repo, bead: 'ex-p.1', branch: 't/ex-p.1', base: 'main', owns, risk: false, round: 1 });
-    git('checkout', '-q', 't/ex-p.1');
-    write('packages/core/src/cluster/p.ts', 'export const p = 2;\n');
-    git('commit', '-qam', 'r2');
-    git('checkout', '-q', 'main');
-    expect(() => prep({ repo, bead: 'ex-p.1', branch: 't/ex-p.1', base: 'main', owns, risk: false, round: 2 })).toThrow(/--prev/);
-    expect(() => prep({ repo, bead: 'ex-p.1', branch: 't/ex-p.1', base: 'main', owns, risk: false, round: 2, prev: 'b'.repeat(40) })).toThrow(/disagrees/);
-    const ok = prep({ repo, bead: 'ex-p.1', branch: 't/ex-p.1', base: 'main', owns, risk: false, round: 2, prev: r1 });
-    expect(ok.round).toBe(2);
-    expect(readFileSync(ok.delta_diff!, 'utf8')).toContain('export const p = 2;');
-  });
-
   it('CLI runs through a symlinked path', () => {
     const link = join(mkdtempSync(join(tmpdir(), 'rp link ')), 'loop');
     symlinkSync(join(dirname(CLI), '..'), link);
@@ -193,16 +147,16 @@ describe('prep', () => {
   });
 
   it('CLI: bad input is exit 2 with a JSON error, not a breach', () => {
-    const r = spawnSync('node', [CLI, '--repo', repo, '--bead', 'ex-x.1', '--branch', '--output=/tmp/x', '--round', '1', '--no-risk'], { encoding: 'utf8' });
+    const r = spawnSync('node', [CLI, '--repo', repo, '--bead', 'ex-x.1', '--branch', '--output=/tmp/x', '--no-risk'], { encoding: 'utf8' });
     expect(r.status).toBe(2);
     expect(JSON.parse(r.stdout.trim())).toMatchObject({ ok: false });
-    const r2 = spawnSync('node', [CLI, '--repo', repo, '--bead', 'ex-x.1', '--branch', 't/nope', '--round', '1', '--owns', '**', '--no-risk'], { encoding: 'utf8' });
+    const r2 = spawnSync('node', [CLI, '--repo', repo, '--bead', 'ex-x.1', '--branch', 't/nope', '--owns', '**', '--no-risk'], { encoding: 'utf8' });
     expect(r2.status).toBe(2);
     expect(JSON.parse(r2.stdout.trim())).toMatchObject({ ok: false });
   });
 
   it('CLI prints one JSON line and exits 1 on an ownership breach', () => {
-    const r = spawnSync('node', [CLI, '--repo', repo, '--bead', 'ex-c.1', '--branch', 't/ex-x.1', '--owns', 'packages/core/src/cluster/**', '--round', '1', '--no-risk'], { encoding: 'utf8' });
+    const r = spawnSync('node', [CLI, '--repo', repo, '--bead', 'ex-c.1', '--branch', 't/ex-x.1', '--owns', 'packages/core/src/cluster/**', '--no-risk'], { encoding: 'utf8' });
     expect(r.status).toBe(1);
     const lines = r.stdout.trim().split('\n');
     expect(lines).toHaveLength(1);

@@ -22,7 +22,7 @@ If the classifier is missing, treat as `high`. **High lands on `main`, but produ
 
 The orchestrator's `review-prep` output already carries this result (`risk`) and the diff path; reuse it when its `head_sha` is still the branch head. A missing or `null` `risk` counts as `high`.
 
-- **high:** write the diff to `.worktrees/.scratch/<id>.diff` (`review-prep` already did), spawn `security-reviewer` (its own spawn, never folded into the reviewer) with branch, head sha, worktree path, diff path and the classifier reasons; from the second security round on, also `review-prep`'s `delta_diff` and the previous security findings. A `blocker` finding bounces the bead (step 4, Rejected) and you stop. Otherwise continue and enqueue anyway.
+- **high:** write the diff to `.worktrees/.scratch/<id>.diff` (`review-prep` already did), spawn `security-reviewer` (its own spawn, never folded into the reviewer) with branch, head sha, worktree path, diff path and the classifier reasons; when a `security-reviewer` has already seen this bead, also the delta since the head it saw (`review-prep --bead <id> --branch <branch> --prev <that head_sha>`, its `delta_diff`) and its findings. Never reuse the reviewer's delta for security: its base is a different head. A `blocker` finding bounces the bead (step 4, Rejected) and you stop. Otherwise continue and enqueue anyway.
 - Never wait on the owner before enqueuing. Report to them after: branch, reasons, security findings, production held.
 
 ## 3. Enqueue and run

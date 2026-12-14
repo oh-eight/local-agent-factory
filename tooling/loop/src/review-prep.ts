@@ -3,20 +3,20 @@
 // Ownership check, full diff, round delta diff, risk level, worktree path, head sha.
 // Prints one JSON line so the orchestrator's context grows by ~300 tokens, not five tool results.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 // Exit 0: ready for a reviewer. 1: owns_breach non-empty. 2: bad input or a failed git/bd/classifier call (JSON {ok:false,error}).
-const USAGE = 'usage: review-prep --bead <id> --branch <b> --round <n> [--prev <sha, round 2+>] [--owns <glob,glob>] [--repo <path>] [--base main] [--no-risk]';
+const USAGE = 'usage: review-prep --bead <id> --branch <b> [--prev <sha the last reviewer saw>] [--owns <glob,glob>] [--repo <path>] [--base main] [--no-risk]';
 
 type Out = {
   bead: string;
   branch: string;
   head_sha: string;
   worktree: string | null;
-  round: number;
+  prev: string | null;
   diff: string;
   delta_diff: string | null;
   files: number;
@@ -104,15 +104,6 @@ function worktreeOf(repo: string, branch: string): string | null {
   return null;
 }
 
-/** The rounds file must be an array of full SHAs; anything else fails closed. */
-export function readHeads(text: string): string[] {
-  const v = JSON.parse(text) as unknown;
-  if (!Array.isArray(v) || !v.every((x) => typeof x === 'string' && /^[0-9a-f]{40}$/.test(x))) {
-    throw new Error('rounds file is not a list of full SHAs: delete it and review the whole diff');
-  }
-  return v as string[];
-}
-
 function isAncestor(repo: string, a: string, b: string): boolean {
   try {
     git(repo, ['merge-base', '--is-ancestor', '--end-of-options', a, b]);
@@ -122,7 +113,7 @@ function isAncestor(repo: string, a: string, b: string): boolean {
   }
 }
 
-export function prep(opts: { repo: string; bead: string; branch: string; base: string; owns?: string[]; risk: boolean; round?: number; prev?: string }): Out {
+export function prep(opts: { repo: string; bead: string; branch: string; base: string; owns?: string[]; risk: boolean; prev?: string }): Out {
   const { repo, bead, branch, base } = opts;
   checkInputs(bead, branch, base);
   const common = git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim();
@@ -138,40 +129,17 @@ export function prep(opts: { repo: string; bead: string; branch: string; base: s
   const diff = join(scratch, `${bead}.diff`);
   writeFileSync(diff, git(repo, ['diff', '--text', '--no-textconv', '--no-ext-diff', '--end-of-options', `${base}...${branch}`, '--']));
   const breach = owns.length ? ownsBreach(files, owns) : files;
-  // Round state: the heads a reviewer was actually given. A head is recorded only when this prep can
-  // go to a reviewer (no ownership breach), so a bounced-for-breach head never becomes a delta base.
-  const stateFile = join(scratch, `${bead}.rounds.json`);
-  const heads = existsSync(stateFile) ? readHeads(readFileSync(stateFile, 'utf8')) : [];
-  const isNew = heads[heads.length - 1] !== head;
-  const round = isNew ? heads.length + 1 : heads.length;
-  const prevReviewed = isNew ? heads[heads.length - 1] : heads[heads.length - 2];
-  // The orchestrator counts rounds from its own bounces. A rounds file that disagrees was written by
-  // someone else (an implementer running review-prep on a head it wants skipped): fail closed.
-  if (opts.round !== undefined && round !== opts.round) {
-    throw new Error(
-      `round mismatch: rounds file says ${round}, orchestrator expects ${opts.round}; delete ${stateFile} so the reviewer reads the whole diff, and tell the owner`,
-    );
-  }
-  // From round 2 the orchestrator names the head its last reviewer saw. That, not the rounds file,
-  // is the delta base; a file that disagrees was edited by someone else.
-  if (opts.round !== undefined && opts.round > 1) {
-    if (!opts.prev || !/^[0-9a-f]{40}$/.test(opts.prev)) throw new Error('round 2+ needs --prev <full sha the last reviewer saw>');
-    if (prevReviewed !== opts.prev) {
-      throw new Error(`rounds file disagrees with --prev; delete ${stateFile} so the reviewer reads the whole diff, and tell the owner`);
-    }
-  }
-  if (isNew && breach.length === 0) {
-    heads.push(head);
-    writeFileSync(stateFile, JSON.stringify(heads));
-  }
+  // Round delta: the caller (orchestrator or merge) names the head its last reviewer of this kind saw.
+  // No state file: nothing the implementer can write decides what the reviewer reads in full.
   let delta: string | null = null;
-  // The previous head must be in this head's history (rework merges main, never rewrites); otherwise
-  // the rounds file is stale or tampered with and the reviewer reads the whole diff instead.
-  const prevOk = !!prevReviewed && isAncestor(repo, prevReviewed, head);
-  if (round > 1 && prevOk && breach.length === 0) {
-    delta = join(scratch, `${bead}-r${round}.diff`);
-    // Limited to the branch's own files: a rework `git merge main` would otherwise drag main's changes in.
-    writeFileSync(delta, git(repo, ['diff', '--text', '--no-textconv', '--no-ext-diff', '--no-renames', '--end-of-options', `${prevReviewed}..${head}`, '--', ...files.map((f) => `:(literal)${f}`)]));
+  if (opts.prev !== undefined) {
+    if (!/^[0-9a-f]{40}$/.test(opts.prev)) throw new Error('--prev must be a full 40-hex sha');
+    if (!isAncestor(repo, opts.prev, head)) throw new Error(`--prev ${opts.prev} is not in ${branch}'s history: give the reviewer the whole diff (omit --prev)`);
+    if (breach.length === 0) {
+      delta = join(scratch, `${bead}-${opts.prev.slice(0, 12)}..${head.slice(0, 12)}.diff`);
+      // Limited to the branch's own files: a rework `git merge main` would otherwise drag main's changes in.
+      writeFileSync(delta, git(repo, ['diff', '--text', '--no-textconv', '--no-ext-diff', '--no-renames', '--end-of-options', `${opts.prev}..${head}`, '--', ...files.map((f) => `:(literal)${f}`)]));
+    }
   }
   let risk: unknown = null;
   if (opts.risk) {
@@ -190,7 +158,7 @@ export function prep(opts: { repo: string; bead: string; branch: string; base: s
     branch,
     head_sha: head,
     worktree: worktreeOf(repo, branch),
-    round,
+    prev: opts.prev ?? null,
     diff,
     delta_diff: delta,
     files: files.length,
@@ -199,6 +167,14 @@ export function prep(opts: { repo: string; bead: string; branch: string; base: s
     owns_breach: breach,
     risk,
   };
+}
+
+function isEntry(): boolean {
+  try {
+    return !!process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return false;
+  }
 }
 
 function main(argv: string[]): number {
@@ -213,7 +189,6 @@ function main(argv: string[]): number {
         repo: { type: 'string' },
         base: { type: 'string', default: 'main' },
         'no-risk': { type: 'boolean', default: false },
-        round: { type: 'string' },
         prev: { type: 'string' },
       },
       strict: true,
@@ -222,8 +197,7 @@ function main(argv: string[]): number {
     process.stdout.write(`${JSON.stringify({ ok: false, error: `${(err as Error).message}; ${USAGE}` })}\n`);
     return 2;
   }
-  const round = Number(values.round);
-  if (!values.bead || !values.branch || !Number.isInteger(round) || round < 1) {
+  if (!values.bead || !values.branch) {
     process.stdout.write(`${JSON.stringify({ ok: false, error: USAGE })}\n`);
     return 2;
   }
@@ -236,7 +210,6 @@ function main(argv: string[]): number {
       base: values.base!,
       owns: values.owns ? splitGlobs(values.owns) : undefined,
       risk: !values['no-risk'],
-      round,
       prev: values.prev,
     });
   } catch (err) {
@@ -248,4 +221,4 @@ function main(argv: string[]): number {
   return out.owns_breach.length ? 1 : 0;
 }
 
-if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) process.exit(main(process.argv.slice(2)));
+if (isEntry()) process.exit(main(process.argv.slice(2)));

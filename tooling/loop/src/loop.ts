@@ -125,6 +125,14 @@ export function land(cwd: string, bead: string, sha: string): Json {
   return { ok: true, bead, closed: sha, worktree_removed: removed };
 }
 
+function isEntry(): boolean {
+  try {
+    return !!process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return false;
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const [cmd, ...args] = argv;
   const cwd = process.cwd();
@@ -148,4 +156,4 @@ async function main(argv: string[]): Promise<number> {
   return out.ok ? 0 : 1;
 }
 
-if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) process.exit(await main(process.argv.slice(2)));
+if (isEntry()) process.exit(await main(process.argv.slice(2)));
