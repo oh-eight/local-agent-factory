@@ -37,7 +37,7 @@ Ask only what the milestone touches, from the compliance list in `CLAUDE.md` (fo
 - One ADR per decision: `docs/adr/NNNN-<slug>.md` (next free number). Sections: Status, Context, Decision, Consequences, Source (URL and date for verified facts).
 - Update the spec in place: replace each **verify** or **open question** marker with the answer and `(ADR NNNN)`. Do not delete unresolved ones; leave them and list them below.
 - If `<scope>` has its own `CLAUDE.md`, add the ADR to its ADR list.
-- Work in a docs worktree (`wt add docs/<slug>`), never the main worktree. Commit: `docs(<scope>): blueprint <milestone>`. Docs-only branches can be enqueued with `merge` after the owner's OK.
+- Work in a docs worktree (`wt add docs/<slug>`), never the main worktree. Commit: `docs(<scope>): blueprint <milestone>`. Docs-only branches can be enqueued with `merge` after the owner's OK; show the owner the branch's head sha (`node tooling/loop/src/loop.ts docs-check <branch>`), since the OK covers that sha only and mq lands exactly that sha.
 
 ## 5. Finish
 

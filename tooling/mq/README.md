@@ -12,7 +12,9 @@ go test ./...
 ## Commands
 
 ```text
-mq enqueue [<branch>] [--json]   add a branch to the FIFO (default: the current branch)
+mq enqueue [<branch>] [--sha <sha>] [--json]
+                                 add a branch to the FIFO (default: the current branch);
+                                 --sha pins the entry to that commit (see Pinned entries)
 mq run [--json]                  resume hook, then process the queue until it is empty
 mq status [--json]               queue, lock holder, most recent results
 ```
@@ -27,7 +29,7 @@ Run `mq` from any worktree. State lives in `<git rev-parse --git-common-dir>/mq/
 | `lock` | `flock`ed for the duration of each branch; holds `{pid, branch, since}` while taken. The kernel drops it if mq dies. |
 | `queue.lock` | short-lived lock around queue edits, so `enqueue` works while `run` is mid-verify |
 | `hook.lock` | `flock`ed through each post-merge hook (and recovery), so hooks from concurrent `mq run` processes never overlap and run in merge order |
-| `pending-merge.json` | `{branch, base, new, result}`, written just before `update-ref` and deleted once the merge is recorded and its hook has run. Present at the start of a run means mq died in between (see Crash recovery). |
+| `pending-merge.json` | `{branch, entry, base, new, result}` (`entry` is the queue line, `<branch> <sha>` when pinned; absent in records from before pinning), written just before `update-ref` and deleted once the merge is recorded and its hook has run. Present at the start of a run means mq died in between (see Crash recovery). |
 | `results/<name>.json` | outcome of the last attempt. `<name>` is the branch name encoded as below. Re-enqueueing a branch deletes its old result. |
 | `push.log`, `push.log.1` | output of the background push, each run ending in `[exit N]`; rotated to `.1` past 256 KiB |
 
@@ -50,6 +52,10 @@ Run `mq` from any worktree. State lives in `<git rev-parse --git-common-dir>/mq/
 9. Success: sync the main worktree (below), record the result, dequeue, take `hook.lock`, remove the throwaway worktree, **release the run lock**, start `pushCommand` detached in the background, run `postMergeCommand` (synchronously, still holding `hook.lock`, so releases happen in merge order across processes), delete `pending-merge.json`. From the CAS onward nothing is cancellable: SIGINT, SIGTERM and SIGHUP (which mq handles) cannot leave a merge half-recorded; the hook runs to completion (or its timeout).
 
 Rejections write `results/<name>.json` with `step`, `command`, `exitCode` and `output` (tail: last 150 lines or 32 KiB). Merges write one too, with `base`, `new`, `riskLevel`, `risk` and any `warnings`. A failing post-merge hook is recorded under `postMerge` and in `warnings`; it is not a rejection, `main` already moved.
+
+### Pinned entries
+
+`mq enqueue <branch> --sha <sha>` pins the entry: the sha must be a full 40-hex commit and the branch must point at it right now. The queue line becomes `<branch> <sha>`. When mq reaches the entry it rejects it at step `resolve` (nothing of the branch runs, `main` does not move) if the branch has moved since, and otherwise merges exactly that commit, so the merge commit's second parent is the pinned sha. The result carries it as `sha`. With `"requireSha": true` in `mq.json`, an unpinned enqueue is refused. Re-enqueueing the same branch at the same sha while it waits is a no-op; a different sha is a separate entry (the older one is rejected when its turn comes, since the branch has moved).
 
 ### Duplicate enqueue
 
@@ -116,15 +122,15 @@ Every command gets `MQ_BRANCH`, `MQ_BASE` (main tip merged onto), `MQ_NEW` (merg
 
 ## `--json` shapes
 
-`mq enqueue --json`: `{ "branch", "position", "alreadyQueued" }`
+`mq enqueue --json`: `{ "branch", "sha"?, "position", "alreadyQueued" }`
 
-`mq status --json`: `{ "queue": [...], "lock": { "held", "pid", "branch", "since" }, "results": [ ...newest first, at most 20 ] }`
+`mq status --json`: `{ "queue": [ "<branch>" or "<branch> <sha>" ], "lock": { "held", "pid", "branch", "since" }, "results": [ ...newest first, at most 20 ] }`
 
 `mq run --json`: `{ "resume"?: {command, exitCode, output}, "results": [ Result ], "casRetries": n, "error"?: "..." }`
 
-`Result`: `{ branch, status: merged | rejected | skipped | requeued, step?, command?, exitCode?, output?, base?, new?, riskLevel?, risk?, warnings?, attempts?, startedAt, finishedAt, sync?, postMerge? }`
+`Result`: `{ branch, sha?, status: merged | rejected | skipped | requeued, step?, command?, exitCode?, output?, base?, new?, riskLevel?, risk?, warnings?, attempts?, startedAt, finishedAt, sync?, postMerge? }`
 
-Failing step names: `resolve` (branch vanished), `merge`, `install`, `verify`. The `merge` skill reads `step` and `output` and bounces the branch back to its bead.
+Failing step names: `resolve` (branch vanished, or moved since it was pinned), `merge`, `install`, `verify`. The `merge` skill reads `step` and `output` and bounces the branch back to its bead.
 
 ## Tests
 

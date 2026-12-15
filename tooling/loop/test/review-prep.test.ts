@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { checkInputs, globToRegExp, ownsBreach, prep, splitGlobs } from '../src/review-prep.ts';
 
+// No inherited GIT_* (set when verify runs from a git hook): every git call here must hit the temp repo only.
+for (const k of Object.keys(process.env)) if (k.startsWith('GIT_')) delete process.env[k];
+
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'review-prep.ts');
 
 let repo: string;

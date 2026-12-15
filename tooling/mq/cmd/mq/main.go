@@ -19,7 +19,10 @@ import (
 const usage = `mq: local merge queue
 
 usage:
-  mq enqueue [<branch>] [--json]   add a branch (default: the current one) to the FIFO
+  mq enqueue [<branch>] [--sha <sha>] [--json]
+                                   add a branch (default: the current one) to the FIFO;
+                                   --sha pins it: mq lands that exact commit or rejects
+                                   the entry at step resolve if the branch has moved
   mq run [--json]                  resume hook, then process the queue one branch at a time
   mq status [--json]               queue, lock holder, last results
 
@@ -40,7 +43,22 @@ type runReport struct {
 func run(args []string, stdout, stderr io.Writer) int {
 	var asJSON bool
 	var pos []string
-	for _, a := range args {
+	sha, shaSet := "", false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--sha":
+			if i+1 >= len(args) {
+				fmt.Fprint(stderr, "mq: --sha needs a value\n")
+				return 2
+			}
+			i++
+			sha, shaSet = args[i], true
+			continue
+		case strings.HasPrefix(a, "--sha="):
+			sha, shaSet = strings.TrimPrefix(a, "--sha="), true
+			continue
+		}
 		switch a {
 		case "--json":
 			asJSON = true
@@ -63,6 +81,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		} else {
 			fmt.Fprintf(stderr, "mq: %v\n", err)
 		}
+		return 2
+	}
+	if shaSet && cmd != "enqueue" {
+		fmt.Fprint(stderr, "mq: --sha only applies to enqueue\n")
+		return 2
+	}
+	if shaSet && sha == "" {
+		fmt.Fprint(stderr, "mq: --sha needs a value\n")
 		return 2
 	}
 	switch cmd {
@@ -92,7 +118,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		} else if branch, err = mq.CurrentBranch(cwd); err != nil {
 			return fail(fmt.Errorf("no branch given and cannot tell the current one: %w", err))
 		}
-		res, err := r.Enqueue(branch)
+		res, err := r.Enqueue(branch, sha)
 		if err != nil {
 			return fail(err)
 		}
@@ -100,6 +126,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			emit(stdout, res)
 		} else if res.AlreadyQueued {
 			fmt.Fprintf(stdout, "%s is already queued (position %d)\n", res.Branch, res.Position)
+		} else if res.Sha != "" {
+			fmt.Fprintf(stdout, "queued %s at %s (position %d)\n", res.Branch, res.Sha, res.Position)
 		} else {
 			fmt.Fprintf(stdout, "queued %s (position %d)\n", res.Branch, res.Position)
 		}

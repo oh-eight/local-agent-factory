@@ -39,6 +39,9 @@ type Config struct {
 	PostMergeCommand string `json:"postMergeCommand"`
 	// ResumeCommand runs once at the start of every `mq run` (interrupted rollouts).
 	ResumeCommand string `json:"resumeCommand"`
+	// RequireSha refuses `mq enqueue` without --sha, so every entry lands
+	// exactly the commit that was reviewed.
+	RequireSha bool `json:"requireSha"`
 	// MaxCASRetries is how many times a branch may lose the main CAS and be
 	// retried before the run stops and leaves it queued.
 	MaxCASRetries int `json:"maxCasRetries"`

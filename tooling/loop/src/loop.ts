@@ -3,6 +3,7 @@
 // 250k-context turn on each bd/git/wt/mq command. Node 24, no deps. One JSON line out.
 //
 //   loop.ts preflight               cwd is the main worktree root, on main, agents present
+//   loop.ts docs-check <branch> [sha]  docs-only check; with sha: head unchanged since the owner's OK
 //   loop.ts push-mark               current push.log size; take it right before `mq run`
 //   loop.ts await-push <mark> <n> [seconds]  block (default 120 s) until n pushes after mark have their [exit N] lines
 //   loop.ts land <bead> <sha>       bd close + wt remove after mq merged
@@ -96,6 +97,58 @@ export async function awaitPush(cwd: string, mark: number, expected: number, sec
   }
 }
 
+const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const FULL_SHA = /^[0-9a-f]{40}$/;
+
+/**
+ * Docs-only check for a branch with no bead. Without `sha`: classify it and return the head the owner's OK
+ * must name. With `sha`: the head must still be that sha. "Docs-only" is judged on what the merge would
+ * actually change on main (`git merge-tree`, so criss-cross history can't hide a code change behind one
+ * merge base): only regular files under `docs/`, printable-ASCII paths, no `.git*` path segment in any case.
+ * mq then lands exactly that sha (`mq enqueue <branch> --sha <sha>`).
+ */
+export function docsCheck(cwd: string, branch: string, sha?: string): Json {
+  if (!BRANCH.test(branch) || branch.includes('..') || branch.includes('//') || branch.endsWith('/') || branch.endsWith('.lock')) {
+    return { ok: false, error: `bad branch: ${branch}` };
+  }
+  if (sha !== undefined && !FULL_SHA.test(sha)) return { ok: false, error: 'sha must be the full 40-hex head sha the OK named' };
+  let head: string;
+  try {
+    head = sh('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${branch}^{commit}`], cwd);
+  } catch {
+    return { ok: false, error: `no local branch ${branch}` };
+  }
+  if (sha !== undefined && head !== sha) {
+    return { ok: false, head_sha: head, error: `${branch} moved since the OK (${sha} -> ${head}): treat it as a code branch, review it, tell the owner` };
+  }
+  const main = sh('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', 'refs/heads/main^{commit}'], cwd);
+  const git = (args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  let tree: string;
+  try {
+    tree = git(['merge-tree', '--write-tree', '-z', '--no-messages', '--end-of-options', main, head]).split('\0')[0]!;
+  } catch {
+    return { ok: false, head_sha: head, error: 'does not merge cleanly into main: treat it as a code branch' };
+  }
+  // --raw -z: ":<old mode> <new mode> <old sha> <new sha> <status>\0<path>\0" per entry. Not through sh():
+  // its trim() would turn a root-level ' docs/x' into 'docs/x'.
+  const raw = git(['diff-tree', '-r', '--raw', '--no-renames', '--no-relative', '-z', '--end-of-options', main, tree]).split('\0');
+  const files: string[] = [];
+  const nonDocs: string[] = [];
+  const REGULAR = new Set(['000000', '100644', '100755']);
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const [oldMode, newMode] = raw[i]!.slice(1).split(' ');
+    const path = raw[i + 1]!;
+    files.push(path);
+    // A case-insensitive filesystem (macOS) reads .GitAttributes as .gitattributes, and HFS ignores some
+    // Unicode code points, so: printable ASCII only, and no segment that case-folds to `.git*`.
+    const control = path.split('/').some((seg) => seg.toLowerCase().startsWith('.git'));
+    if (!path.startsWith('docs/') || !/^[\x20-\x7e]+$/.test(path) || control || !REGULAR.has(oldMode!) || !REGULAR.has(newMode!)) nonDocs.push(path);
+  }
+  if (files.length === 0) return { ok: false, head_sha: head, files: 0, error: 'merging changes nothing on main: nothing to land' };
+  if (nonDocs.length) return { ok: false, head_sha: head, files: files.length, non_docs: nonDocs.slice(0, 20), error: 'not docs-only: treat it as a code branch' };
+  return { ok: true, head_sha: head, files: files.length };
+}
+
 export function land(cwd: string, bead: string, sha: string): Json {
   if (!SAFE_ID.test(bead) || bead.includes('..')) return { ok: false, error: `bad bead id: ${bead}` };
   if (!SHA.test(sha)) return { ok: false, error: `bad sha: ${sha}` };
@@ -146,8 +199,10 @@ async function main(argv: string[]): Promise<number> {
         ? await awaitPush(cwd, mark!, n!, secs! > 0 ? Math.min(secs!, 600) : 120)
         : { ok: false, error: 'usage: await-push <mark from push-mark> <merged count> [seconds]' };
     }
+    else if (cmd === 'docs-check')
+      out = args.length === 1 || args.length === 2 ? docsCheck(cwd, args[0]!, args[1]) : { ok: false, error: 'usage: docs-check <branch> [<sha the OK named>]' };
     else if (cmd === 'land') out = args.length === 2 ? land(cwd, args[0]!, args[1]!) : { ok: false, error: 'usage: land <bead> <sha>' };
-    else out = { ok: false, error: `unknown command ${cmd ?? ''}: preflight | push-mark | await-push <mark> <n> [seconds] | land <bead> <sha>` };
+    else out = { ok: false, error: `unknown command ${cmd ?? ''}: preflight | push-mark | await-push <mark> <n> [seconds] | docs-check <branch> [sha] | land <bead> <sha>` };
   } catch (err) {
     const e = err as { stderr?: string; message?: string };
     out = { ok: false, error: redact(String(e.stderr || e.message || err).trim()) };

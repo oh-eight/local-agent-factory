@@ -7,6 +7,7 @@
   "pushCommand": "git push origin main",
   "postMergeCommand": "",
   "resumeCommand": "",
+  "requireSha": true,
   "maxCasRetries": 5,
   "stepTimeoutSeconds": 1800
 }

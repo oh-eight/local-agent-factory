@@ -96,12 +96,12 @@ A **bounce** unclaims the bead and comments the findings on it, and the implemen
 | `.claude/skills/cut-list/` | same | Milestone → plan file + Beads epic with disjoint `owns` globs. |
 | `.claude/skills/build/` | same | Implementer procedure. |
 | `.claude/skills/review/` | same | Reviewer checklist. Add your project's items at the bottom. |
-| `.claude/skills/merge/` | same | Risk pre-check, `mq enqueue` + `mq run`, bounce rejects to the bead. |
+| `.claude/skills/merge/` | same | Risk pre-check, `mq enqueue --sha <reviewed head>` + `mq run`, bounce rejects to the bead. |
 | `.claude/settings.json` | merge into yours | Permission allow/ask/deny lists the agents rely on (bd, wt, mq, git, pnpm). |
 | `CLAUDE.workflow.md` | paste into `CLAUDE.md` | `## Agent workflow` block: owner, verify command, high-risk paths, etc. Every agent and skill reads this. |
 | `tooling/mq/` | `tooling/mq/` | The merge queue. Go 1.25, stdlib only. Full docs in its README. |
 | `tooling/risk/` | `tooling/risk/` | Deterministic risk classifier. Node 24 (runs `.ts` directly), no runtime deps. |
-| `tooling/loop/` | `tooling/loop/` | Orchestrator helpers, one JSON line per call. `drive.sh` starts the orchestrator from the main worktree root after a preflight. `src/review-prep.ts`: ownership check, full and round-delta diff, head sha, worktree and risk in one call. `src/loop.ts`: `preflight`, `push-mark`, `await-push`, `land`. Node 24, no runtime deps; uses `tooling/risk` for the risk level. |
+| `tooling/loop/` | `tooling/loop/` | Orchestrator helpers, one JSON line per call. `drive.sh` starts the orchestrator from the main worktree root after a preflight. `src/review-prep.ts`: ownership check, full and round-delta diff, head sha, worktree and risk in one call. `src/loop.ts`: `preflight`, `push-mark`, `await-push`, `docs-check`, `land`. Node 24, no runtime deps; uses `tooling/risk` for the risk level. |
 | `gitattributes.example` | lines into `.gitattributes` | Optional `merge=union` for append-only barrel files. |
 | `mq.json.example` | `mq.json` at repo root | mq config. Only needed if you're not on pnpm or paths differ. |
 | `.worktree.yml` | repo root | `wt` config: worktrees in `.worktrees/`, runs `pnpm install` on create. |
@@ -138,7 +138,8 @@ Observed in one project's runs: most of the waste was structural, not model choi
 - **Not pnpm?** Set `installCommand` / `verifyCommand` in `mq.json`, the commands in `CLAUDE.md`, `setup:` in `.worktree.yml`, and swap the `pnpm …` lines in `.claude/settings.json`.
 - **Risk rules are the-shed's layout.** `tooling/risk/src/rules.ts` hard-codes `packages/platform/{auth,billing}/`, `ops/{stacks,modules,envs,secrets}/`, Drizzle migrations under `drizzle/`, and pnpm/turbo guardrail files. Edit `authBillingRule`, the `ops/` rules and `GUARDRAIL_PATHS` for your repo, or drop rules from the `rules` array. The tests in `test/rules.test.ts` assume those paths, so update them with the rules. The migration SQL scanner (Postgres) and dependency major-bump rule are generic.
 - **No classifier?** Set `"riskCommand": ""` in `mq.json`: mq warns and treats every merge as low risk, so the security reviewer only runs when the `merge` pre-check flags something (and without the classifier it treats everything as high). Better to keep it and trim `rules` to `guardrailsRule` + `majorBumpRule`.
-- **Docs-only branches** (`docs/**`) skip code review but still go through `mq`.
+- **Docs-only branches** (`docs/**`) skip code review but still go through `mq`, pinned to the head sha the owner's OK named (`loop.ts docs-check`).
+- **Every enqueue is pinned** (`mq enqueue <branch> --sha <reviewed head>`, `requireSha` in `mq.json`): a commit pushed after review is never merged; mq rejects the entry at `resolve` instead.
 - Models and effort are in each agent's frontmatter (orchestrator/security: opus high; implementer: sonnet medium; reviewer: sonnet high).
 
 ## Not included (too coupled to the-shed)
