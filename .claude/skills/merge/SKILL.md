@@ -38,7 +38,7 @@ When `pushCommand` is set, mq pushes in the background after each merge. Run `no
 
 ## 4. Outcomes by `status`
 
-- **merged:** note `new`. mq's `riskLevel` is authoritative: if `high` (even when the pre-check said low), spawn `security-reviewer` on `<base>..<new>` if not yet run, and tell the owner production is held, with `risk` reasons. Show `warnings` and a failed `postMerge` to the owner. Then `node tooling/loop/src/loop.ts land <id> <new>` (bd close + wt remove). A docs branch has no bead: `wt remove <branch>` instead.
+- **merged:** note `new`. mq's `riskLevel` is authoritative: if `high` (even when the pre-check said low), spawn `security-reviewer` on `<base>..<new>` if not yet run, and tell the owner production is held, with `risk` reasons. Show `warnings` and a failed `postMerge` to the owner. Then `node tooling/loop/src/loop.ts land <id> <new>` (bd close + wt remove). A docs-only branch (step 1) has no bead: run `wt remove <branch>` only after `git merge-base --is-ancestor refs/heads/<branch> main` succeeds, otherwise keep the worktree and tell the owner. A code branch always goes through `land`. A docs-only branch that is skipped or rejected keeps its worktree; tell the owner.
 - **rejected:** read `step` (`resolve`, `merge`, `install`, `verify`), `command`, `exitCode`, `output`. Bounce to the bead:
   ```bash
   bd unclaim <id>
