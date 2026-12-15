@@ -12,6 +12,8 @@
 - High-risk paths (risk classifier + `effort:high` beads): <e.g. src/auth/**, src/billing/**, migrations/**, infra/**>
 - Compliance checklist (security-reviewer, blueprint): <e.g. DPA, subprocessors, data region; or "none">
 
+Start the loop with `tooling/loop/drive.sh` from the main checkout (a session that starts in another folder has no `implementer`/`reviewer`/`security-reviewer` types). Loop helpers, one JSON line each: `node tooling/loop/src/review-prep.ts --bead <id> --branch t/<id> [--prev <sha the last reviewer saw>]`, `node tooling/loop/src/loop.ts push-mark` / `await-push <mark> <n>`, `node tooling/loop/src/loop.ts land <id> <sha>`.
+
 Pipeline: `blueprint` (with the owner) → `cut-list` → `build` (one implementer per bead) → `review` (fresh context) → `merge` (via `mq`). Specs in `docs/specs/`, ADRs in `docs/adr/`, plans in `docs/plans/`, progress in `docs/progress/`.
 
 - Work in a worktree (`wt add <branch>`), never in the `main` worktree. Only `mq` advances `main`; the remote is a push-only backup.

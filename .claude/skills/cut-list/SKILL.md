@@ -17,7 +17,8 @@ Input: `<scope> <milestone>` (e.g. `billing M1`). Output: `docs/plans/<scope>-<m
 ## 2. Split
 
 - One task = one worktree = one branch = one reviewable diff. Prefer a task that one Sonnet can finish in a sitting.
-- **Disjoint ownership.** Each task lists the paths it owns (globs). No path appears in two tasks. Shared files (root manifest, lockfile, build config) go to exactly one task, or to a first "wiring" task the others depend on.
+- **Disjoint ownership.** Each task lists the paths it owns (globs: `**` crosses directories, `*` and `?` stay inside one). No path appears in two tasks. Shared files (root manifest, lockfile, build config) go to exactly one task, or to a first "wiring" task the others depend on.
+- **Barrel files** (`index.ts` re-export lists and similar append-only registries) count as shared files: no two beads of the same wave own one. Give each barrel to one wiring bead that depends on the beads it exports, or have beads export through their own module path. An append-only barrel can also get `merge=union` in `.gitattributes` (see `gitattributes.example`); mq's verify catches a duplicate export.
 - Follow the repo's package layout: usually one task per layer or surface per feature.
 - Name the failing tests each task starts with, one per acceptance criterion it covers. Every criterion of the milestone maps to at least one task.
 - Label tasks that touch the high-risk paths (`CLAUDE.md`, `## Agent workflow`) `effort:high`.

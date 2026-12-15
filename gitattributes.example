@@ -1,0 +1,12 @@
+# Optional. Copy the lines you need into your repo's .gitattributes.
+#
+# Append-only barrel files (an index.ts that only re-exports, a registry list) are
+# where parallel beads conflict in mq. merge=union keeps both sides' added lines
+# instead of conflicting. Use it only for files that stay a flat list of one-line
+# entries: union can also resurrect a line one side removed. mq's verify step
+# (typecheck) catches duplicate or broken exports. cut-list still gives each barrel
+# to one wiring bead per wave.
+#
+# .gitattributes is a guardrail path in tooling/risk: changing it is high risk.
+#
+# packages/core/src/index.ts merge=union
