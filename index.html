@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>local-agent-factory: only the merge queue moves main</title>
+<meta name="description" content="A spec-driven agent workflow for Claude Code. An orchestrator cuts a milestone into tasks with disjoint file ownership, implementers build each in its own worktree, a fresh-context reviewer passes or fails each diff, and a local merge queue is the only thing that advances main.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 fill=%22%230A0A0A%22/><circle cx=%2250%22 cy=%2250%22 r=%2230%22 fill=%22none%22 stroke=%22%23A24BF5%22 stroke-width=%228%22/><circle cx=%2250%22 cy=%2220%22 r=%229%22 fill=%22%23fff%22/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Hanken+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="assets/site.css">
+<style>
+.hero { background: var(--hero-grad); position: relative; overflow: hidden; min-height: min(92vh, 900px); display: grid; align-items: center; padding: 48px 0 72px; }
+.hero canvas, .hero .labels { position: absolute; inset: 0; width: 100%; height: 100%; }
+.labels { pointer-events: none; }
+.node-label { position: absolute; left: 0; top: 0; margin: 14px 0 0 14px; font: 400 12px/1 var(--font-mono); color: var(--ink-faint); transition: color .3s; white-space: nowrap; }
+.node-label.on { color: var(--ink); }
+@media (max-width: 860px) { .labels { display: none; } }
+.hero .wrap { position: relative; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); gap: 40px; align-items: center; }
+.hero .copy { padding-top: 24px; }
+.hero .display { font-size: clamp(48px, 7.2vw, 112px); }
+.hero .lede { margin: 28px 0 32px; }
+.hero .lede code { color: var(--ink); }
+.hero .cta { display: flex; gap: 12px; flex-wrap: wrap; }
+.readout { align-self: end; justify-self: end; width: min(100%, 360px); margin-bottom: 24px; }
+.readout .now { color: var(--ink); }
+@media (max-width: 860px) {
+  .hero .wrap { grid-template-columns: 1fr; }
+  .hero canvas { opacity: .55; }
+  .readout { justify-self: start; }
+}
+
+.stages { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
+.stages li { padding: 28px 26px 30px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); position: relative; }
+.stages .n { font: 400 44px/1 var(--font-display); color: var(--purple); display: block; margin-bottom: 14px; }
+.stages li.gate .n { color: var(--pink); }
+.stages li.human .n { color: var(--gold); }
+.stages li.tool .n { color: var(--teal); }
+.stages .who { font: 400 12.5px/1 var(--font-mono); color: var(--ink-faint); display: block; margin-bottom: 10px; }
+@media (max-width: 1000px) { .stages { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .stages { grid-template-columns: 1fr; } }
+.stages p { margin: 0; color: var(--ink-soft); font-size: 15.5px; }
+.key { display: flex; gap: 22px; flex-wrap: wrap; font-size: 14px; color: var(--ink-soft); margin: 0 0 28px; }
+.key span::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; }
+.key .h::before { background: var(--gold); } .key .a::before { background: var(--purple); } .key .g::before { background: var(--pink); } .key .t::before { background: var(--teal); }
+.loopnote { margin-top: 26px; color: var(--ink-soft); }
+.loopnote b { color: var(--pink); font-weight: 600; }
+
+.personas { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 0; border: 1px solid var(--line); }
+.persona { padding: 32px 28px; border-right: 1px solid var(--line); }
+.persona:last-child { border-right: 0; }
+@media (max-width: 1100px) { .persona { border-right: 0; border-bottom: 1px solid var(--line); } .persona:last-child { border-bottom: 0; } }
+.persona .op { font: 500 13px/1 var(--font-mono); color: var(--lilac); display: block; margin-bottom: 18px; }
+.persona h3 { font: 400 38px/1 var(--font-display); letter-spacing: .02em; text-transform: uppercase; margin-bottom: 12px; }
+.persona p { color: var(--ink-soft); margin: 0; font-size: 15.5px; }
+
+.split { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 56px; align-items: start; }
+@media (max-width: 860px) { .split { grid-template-columns: 1fr; } }
+.trips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); }
+.trips div { background: var(--bg); padding: 26px 24px; }
+.band.alt .trips div { background: var(--bg-alt); }
+.trips strong { display: block; font: 400 clamp(32px, 3.6vw, 48px)/1 var(--font-display); color: var(--gold); margin-bottom: 10px; }
+.trips p { margin: 0; color: var(--ink-soft); font-size: 15.5px; }
+@media (max-width: 560px) { .trips { grid-template-columns: 1fr; } }
+
+.doors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); }
+@media (max-width: 640px) { .doors { grid-template-columns: 1fr; } }
+.doors article { background: var(--bg); padding: 30px 26px; }
+.doors .op { font: 500 13px/1 var(--font-mono); color: var(--teal); display: block; margin-bottom: 18px; }
+.doors h3 { font: 400 32px/1 var(--font-display); letter-spacing: .02em; text-transform: uppercase; margin-bottom: 12px; }
+.doors p { color: var(--ink-soft); margin: 0; font-size: 15.5px; }
+
+.caveat { margin-top: 34px; color: var(--ink-faint); font-size: 15px; max-width: 80ch; }
+
+.install { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 48px; align-items: center; }
+@media (max-width: 860px) { .install { grid-template-columns: 1fr; } }
+.caps { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+.caps span { font: 400 13px/1 var(--font-mono); padding: 8px 11px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink-soft); }
+</style>
+</head>
+<body>
+<a class="sr" href="#flow">Skip to content</a>
+<header class="top"><div class="wrap">
+  <a class="mark" href="./"><b aria-hidden="true"></b>local-agent-factory</a>
+  <nav aria-label="Site">
+    <a href="#flow">The flow</a>
+    <a href="#agents">Agents</a>
+    <a href="#mq">Merge queue</a>
+    <a href="#risk">Risk</a>
+    <a href="#cost">Cost rules</a>
+    <a href="#install">Install</a>
+    <a href="https://github.com/oh-eight/local-agent-factory">GitHub</a>
+  </nav>
+</div></header>
+
+<main>
+<section class="hero">
+  <canvas id="loop3d" aria-hidden="true"></canvas>
+  <div class="labels" id="labels" aria-hidden="true"></div>
+  <div class="wrap">
+    <div class="copy">
+      <h1 class="display">Many agents build.<br><span class="dim">One queue</span><br>moves main.</h1>
+      <p class="lede">A spec-driven workflow for Claude Code. The orchestrator cuts a milestone into beads that never share a file, implementers build one each in its own worktree, a reviewer who never saw their reasoning passes or fails the diff, and <code>mq</code> is the only thing allowed to advance <code>main</code>.</p>
+      <div class="cta">
+        <a class="btn solid" href="#install">Drop it into a repo</a>
+        <a class="btn" href="#flow">See the flow</a>
+      </div>
+    </div>
+    <div class="term readout" aria-live="polite">
+      <div class="bar">bd show t-0007</div>
+<pre><span class="c">// the bead on the ring</span>
+stage    <span class="now" id="ro-stage">cut-list</span>
+bounces  <span class="now" id="ro-round">0</span>
+verdict  <span id="ro-verdict">—</span></pre>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="flow">
+  <div class="wrap">
+    <header>
+      <div>
+        <h2>From an open question to a commit on main.</h2>
+        <p class="lede">Every milestone goes through the same steps. Each gate can send the work back to its bead with the findings attached; nothing reaches <code>main</code> except through the queue.</p>
+      </div>
+      <span class="hex" aria-hidden="true">0x0A</span>
+    </header>
+    <p class="key"><span class="h">A human</span><span class="a">An agent doing work</span><span class="g">A gate that can bounce</span><span class="t">Deterministic tooling</span></p>
+    <ol class="stages">
+      <li class="human"><span class="n">1</span><span class="who">owner + Claude</span><h3>Blueprint</h3><p>Every spec item marked <b>verify</b> or <b>open question</b> becomes an ADR before anything is built past it.</p></li>
+      <li><span class="n">2</span><span class="who">orchestrator</span><h3>Cut-list</h3><p>Writes the plan and a Beads epic: one bead per task, each with disjoint <code>owns</code> globs, named acceptance tests and dependencies.</p></li>
+      <li><span class="n">3</span><span class="who">implementer × N</span><h3>Build</h3><p>One per ready bead, each in its own worktree. Failing test first, then code, then verify until green.</p></li>
+      <li class="gate"><span class="n">4</span><span class="who">review-prep.ts</span><h3>Ownership check</h3><p>Lists every file the branch touched against the bead's <code>owns</code>. One file outside it and the branch bounces.</p></li>
+      <li class="gate"><span class="n">5</span><span class="who">reviewer</span><h3>Review</h3><p>Fresh context, no shell. Gets the diff, <code>CLAUDE.md</code> and the checklist, never the implementer's reasoning. Pass or fail, pinned to the head sha.</p></li>
+      <li class="gate"><span class="n">6</span><span class="who">risk + security-reviewer</span><h3>Risk</h3><p>The classifier flags migrations, auth, billing, infra, secrets and major bumps. High risk gets a read-only security pass that never approves.</p></li>
+      <li class="tool"><span class="n">7</span><span class="who">mq run</span><h3>Merge queue</h3><p>Merges in a throwaway worktree, classifies with <code>main</code>'s own classifier, runs verify, then compare-and-swaps <code>main</code>.</p></li>
+      <li class="human"><span class="n">8</span><span class="who">owner</span><h3>Sign-off</h3><p>High-risk merges land on <code>main</code>, but production waits for the owner.</p></li>
+    </ol>
+    <p class="loopnote">A <b>bounce</b> unclaims the bead and comments the findings on it. The implementer picks it up again in the same worktree. After two bounces the orchestrator stops and asks you.</p>
+  </div>
+</section>
+
+<section class="band alt" id="agents">
+  <div class="wrap">
+    <header>
+      <div>
+        <h2>Four agents, and none grades its own work.</h2>
+        <p class="lede">The orchestrator never writes code. The implementer never reviews. The reviewers never see how the code was written, and the security reviewer can block but never approve.</p>
+      </div>
+    </header>
+    <div class="personas">
+      <article class="persona"><span class="op">opus · high</span><h3>Orchestrator</h3><p>The main thread. Plans, cuts beads, dispatches implementers and reviewers, then merges through <code>mq</code>. Never touches a source file.</p></article>
+      <article class="persona"><span class="op">sonnet · medium</span><h3>Implementer</h3><p>One bead, one worktree. Writes the failing test, writes the code, runs verify, then reports JSON. A file outside <code>owns</code> means it reports <code>blocked</code>.</p></article>
+      <article class="persona"><span class="op">sonnet · high</span><h3>Reviewer</h3><p>Read-only, fresh context. Checks the diff against your hard rules and definition of done. Round two reads only what changed since it last looked.</p></article>
+      <article class="persona"><span class="op">opus · high</span><h3>Security</h3><p>Runs only when the classifier says high. A line-by-line security and compliance pass. Reports findings for the owner; a blocker bounces.</p></article>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="mq">
+  <div class="wrap split">
+    <div>
+      <h2>Only <code style="font-size:inherit;color:inherit">mq</code> moves main.</h2>
+      <p class="lede">A local merge queue in Go, standard library only. One branch at a time, behind a lock. The remote is a push-only backup.</p>
+      <div class="term" style="margin-top:30px">
+        <div class="bar">mq run --json</div>
+<pre>{
+  <span class="k">"results"</span>: [{
+    <span class="k">"branch"</span>: "t/0007-export-csv",
+    <span class="k">"status"</span>: <span class="ok">"merged"</span>,
+    <span class="k">"riskLevel"</span>: <span class="warn">"high"</span>,
+    <span class="k">"risk"</span>: { <span class="k">"reasons"</span>: [<span class="warn">"migration-sql"</span>] },
+    <span class="k">"sync"</span>: "ok"
+  }],
+  <span class="k">"casRetries"</span>: 1
+}</pre>
+      </div>
+    </div>
+    <div class="trips">
+      <div><strong>Throwaway</strong><p>Every merge happens in a scratch worktree at the current tip. A conflict rejects at step <code>merge</code> and nothing else moved.</p></div>
+      <div><strong>Base judge</strong><p>The risk classifier runs from <code>main</code>, before any branch code. A branch that rewrites the classifier still gets judged by the old one.</p></div>
+      <div><strong>Verify</strong><p>Install and verify run on the merged tree. Red rejects at step <code>verify</code> and the branch goes back to its bead.</p></div>
+      <div><strong>CAS</strong><p><code>main</code> moves with a compare-and-swap. If it moved underneath, the branch stays at the head and is rebuilt on the new tip.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band alt" id="risk">
+  <div class="wrap split">
+    <div class="trips">
+      <div><strong>Migrations</strong><p>A Postgres scanner flags anything that isn't expand-only: <code>-- contract</code>, deleted migrations, and SQL it can't parse or whose escaping it can't trust.</p></div>
+      <div><strong>Auth · billing</strong><p>Any change under the auth and billing packages. Point the rule at your own paths in <code>rules.ts</code>.</p></div>
+      <div><strong>Infra · secrets</strong><p>Destructive stack plans, module and environment changes, and anything under the secrets folder.</p></div>
+      <div><strong>Guardrails</strong><p>Changes to the controls themselves: the classifier, <code>mq</code>, <code>.claude/</code>, CI and install hooks. Plus major dependency bumps.</p></div>
+    </div>
+    <div>
+      <h2>A classifier, not a judgement call.</h2>
+      <p class="lede">Deterministic rules over the diff, no model in the loop. It prints <code>low</code> or <code>high</code> with reasons. It never rejects on its own; it decides who looks next.</p>
+      <p class="muted">If it crashes or prints something it shouldn't, the answer is high. If it's missing, the merge skill treats everything as high too. Fail closed, every time.</p>
+      <div class="term" style="margin-top:26px">
+        <div class="bar">node tooling/risk/src/cli.ts --range main..t/0007 --json</div>
+<pre>{ <span class="k">"level"</span>: <span class="warn">"high"</span>,
+  <span class="k">"reasons"</span>: [{
+    <span class="k">"rule"</span>: <span class="warn">"migration-sql"</span>,
+    <span class="k">"file"</span>: "drizzle/0012_drop_legacy.sql",
+    <span class="k">"detail"</span>: "marked `-- contract`" }] }</pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="cost">
+  <div class="wrap">
+    <header>
+      <div>
+        <h2>Most of the waste was structural.</h2>
+        <p class="lede">Rules from watching one project's runs. Picking a cheaper model saved less than any of these.</p>
+      </div>
+    </header>
+    <div class="doors">
+      <article><span class="op">drive.sh</span><h3>Start from the root</h3><p>Claude Code loads <code>.claude/agents</code> only from the session's folder. Start anywhere else and every subagent becomes a general-purpose stand-in on the wrong model, carrying every MCP schema. Preflight refuses that.</p></article>
+      <article><span class="op">fresh spawn</span><h3>Never resume a subagent</h3><p>A subagent that has handed back re-reads its whole context on every call. Each round gets a new spawn with only what it needs.</p></article>
+      <article><span class="op">review-prep --prev</span><h3>Round two reads the delta</h3><p>A second-round reviewer gets the diff since the head it last saw, plus its previous findings, instead of the whole branch again.</p></article>
+      <article><span class="op">await-push</span><h3>No polling</h3><p>Bookkeeping goes through one-JSON-line helpers: <code>push-mark</code> and <code>await-push</code> around <code>mq run</code>, <code>land</code> after a merge. No loops reading <code>push.log</code>.</p></article>
+    </div>
+    <p class="caveat">Known gaps, written down rather than hidden: scratch diffs can be overwritten by a running implementer before a reviewer reads them, and an implementer can edit its own bead's <code>owns</code>. Both are closed with permissions the kit can't set for you; the README says which.</p>
+  </div>
+</section>
+
+<section class="band alt" id="install">
+  <div class="wrap install">
+    <div>
+      <h2>Copy it in, fill in the blanks.</h2>
+      <p class="lede">Agents and skills for Claude Code, a merge queue in Go and two Node 24 tools with no runtime dependencies. Paste <code>CLAUDE.workflow.md</code> into your <code>CLAUDE.md</code>: owner, verify command, high-risk paths, hard rules.</p>
+      <p class="muted">Built for a pnpm monorepo. Not on pnpm? Change the install and verify commands in <code>mq.json</code>, <code>.worktree.yml</code> and the settings allow list.</p>
+      <p><a class="btn" href="https://github.com/oh-eight/local-agent-factory#readme">Read the README</a></p>
+      <div class="caps" aria-label="Tools the workflow uses">
+        <span>claude</span><span>bd</span><span>wt</span><span>mq</span><span>go 1.25</span><span>node 24</span><span>rg</span><span>fd</span>
+      </div>
+    </div>
+    <div class="term">
+      <div class="bar">zsh</div>
+<pre>brew install beads
+go install github.com/bkildow/wt-cli/...@latest
+bd init -p t --non-interactive --skip-agents --skip-hooks
+<span class="c"># copy .claude/, tooling/, .worktree.yml into your repo</span>
+cd tooling/mq &amp;&amp; go build -o bin/mq ./cmd/mq &amp;&amp; cd -
+<span class="c"># then, from the main checkout</span>
+<span class="hl">tooling/loop/drive.sh</span></pre>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="foot"><div class="wrap">
+  <span>local-agent-factory is open source under MIT. <a href="https://github.com/oh-eight/local-agent-factory">github.com/oh-eight/local-agent-factory</a></span>
+  <span>Sibling of <a href="https://oh-eight.github.io/agent-factory/">agent-factory</a> · Built by <a href="https://0xe8.com">0xE8</a></span>
+</div></footer>
+
+<script type="module">
+import { mountLoop } from './assets/loop3d.js';
+const $ = (id) => document.getElementById(id);
+const tone = { pass: 'ok', 'no blocker': 'ok', 'verify green': 'ok', 'main advanced': 'ok', fail: 'bad', bounced: 'bad', high: 'warn' };
+mountLoop($('loop3d'), {
+  offset: 3.6, distance: 15, labels: $('labels'),
+  onStage(stage, round, verdict) {
+    $('ro-stage').textContent = stage;
+    $('ro-round').textContent = round;
+    const v = $('ro-verdict');
+    v.textContent = verdict;
+    v.className = tone[verdict] || '';
+  },
+});
+</script>
+</body>
+</html>
