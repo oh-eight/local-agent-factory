@@ -129,7 +129,8 @@ Observed in one project's runs: most of the waste was structural, not model choi
 - `tooling/loop` assumes the non-bare layout the kit ships (`git_dir: .git`, `main` checked out at the repo root). With a `.bare` layout, `drive.sh` and `preflight` refuse to run.
 - The unattended loop prompts on every `tooling/loop` call until you add the allow rules below.
 - `.claude/settings.json` ships no allow rule for `node tooling/loop/src/*`. `Bash(node tooling/loop/src/loop.ts *)` is safe to allow (`land` is stricter than the `bd close` / `wt remove` already allowed). Before allowing `review-prep.ts`, deny its test-only flags (`Bash(node tooling/loop/src/review-prep.ts *--owns*)`, `*--no-risk*`, `*--repo*`, `*--base*`): `--owns '**'` switches the ownership check off.
-- The round delta has no state file: the orchestrator passes `--prev`, the head its last reviewer saw, and `review-prep` refuses a base outside the branch's history. Nothing the implementer writes decides what a reviewer reads in full.
+- The round delta has no state file: the orchestrator passes `--prev`, the head its last reviewer saw (taken only from its own spawn, never from bead comments), and `review-prep` refuses a base outside the branch's history.
+- Known gap: diff files in `.worktrees/.scratch/` are written by `review-prep` and read later by the reviewers, and any running implementer (or a test or hook it runs) can overwrite them in between. Deny implementer writes to `.worktrees/.scratch` if your setup allows it; the merge skill regenerates the diff right before a security review.
 - Known gap: a bead's `owns` is writable by the implementer (`bd update` is allowed). Closing that needs permissions the kit can't set for you: deny implementers `bd update --metadata/--design`, or snapshot `owns` at cut-list time.
 
 ## Adapting
