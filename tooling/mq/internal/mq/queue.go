@@ -64,6 +64,32 @@ func writeFileAtomic(path string, data []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
+// A queue line is "<branch>" or "<branch> <sha>": a pinned entry lands that
+// exact commit or nothing. Git branch names cannot contain a space.
+func parseEntry(line string) (branch, sha string) {
+	branch, sha, _ = strings.Cut(line, " ")
+	return branch, sha
+}
+
+func entryLine(branch, sha string) string {
+	if sha == "" {
+		return branch
+	}
+	return branch + " " + sha
+}
+
+func isFullSha(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *Repo) queue() (q []string, err error) {
 	if _, statErr := os.Stat(r.mqDir); errors.Is(statErr, fs.ErrNotExist) {
 		return nil, nil // nothing ever enqueued; don't create state just to read it
@@ -75,12 +101,16 @@ func (r *Repo) queue() (q []string, err error) {
 	return
 }
 
-// Enqueue appends branch to the FIFO. Re-enqueueing a branch that is waiting
-// is a no-op (it will be built from its tip when its turn comes). If the branch
-// is being processed right now, a duplicate entry is appended instead: the run
-// in flight may have read the old tip, so new commits need their own pass.
-// Enqueueing drops a stale result from a previous attempt.
-func (r *Repo) Enqueue(branch string) (EnqueueResult, error) {
+// Enqueue appends branch to the FIFO. With a sha (full 40 hex, the reviewed
+// head) the entry is pinned: the branch must point at it now, and at merge
+// time mq refuses the entry if the branch has moved and merges that exact
+// commit otherwise. Unpinned entries (refused when requireSha is set) are
+// built from the tip when their turn comes. Re-enqueueing the same entry that
+// is waiting is a no-op. If it is being processed right now, a duplicate entry
+// is appended instead: the run in flight may have read the old tip, so new
+// commits need their own pass. Enqueueing drops a stale result from a previous
+// attempt.
+func (r *Repo) Enqueue(branch, sha string) (EnqueueResult, error) {
 	ctx := context.Background()
 	if branch == r.cfg.MainBranch {
 		return EnqueueResult{}, fmt.Errorf("refusing to enqueue %s itself", branch)
@@ -88,24 +118,40 @@ func (r *Repo) Enqueue(branch string) (EnqueueResult, error) {
 	if err := r.validBranch(ctx, branch); err != nil {
 		return EnqueueResult{}, err
 	}
-	res := EnqueueResult{Branch: branch}
+	if sha == "" && r.cfg.RequireSha {
+		return EnqueueResult{}, fmt.Errorf("mq.json sets requireSha: enqueue %s --sha <reviewed head sha>", branch)
+	}
+	if sha != "" {
+		if !isFullSha(sha) {
+			return EnqueueResult{}, fmt.Errorf("--sha must be a full 40-hex commit sha, got %q", sha)
+		}
+		tip, err := r.refSha(ctx, "refs/heads/"+branch)
+		if err != nil {
+			return EnqueueResult{}, err
+		}
+		if tip != sha {
+			return EnqueueResult{}, fmt.Errorf("%s is at %s, not the pinned %s: review the new head first", branch, tip, sha)
+		}
+	}
+	line := entryLine(branch, sha)
+	res := EnqueueResult{Branch: branch, Sha: sha}
 	err := r.withQueueLock(func() error {
 		q, err := r.readQueueLocked()
 		if err != nil {
 			return err
 		}
 		count, last := 0, 0
-		for i, b := range q {
-			if b == branch {
+		for i, l := range q {
+			if l == line {
 				count++
 				last = i + 1
 			}
 		}
-		if count > 1 || (count == 1 && !r.inFlight(branch)) {
+		if count > 1 || (count == 1 && !r.inFlight(line)) {
 			res.Position, res.AlreadyQueued = last, true
 			return nil
 		}
-		q = append(q, branch)
+		q = append(q, line)
 		res.Position = len(q)
 		if err := r.writeQueueLocked(q); err != nil {
 			return err
@@ -118,9 +164,13 @@ func (r *Repo) Enqueue(branch string) (EnqueueResult, error) {
 	return res, err
 }
 
-func (r *Repo) inFlight(branch string) bool {
+// inFlight reports whether the run lock is processing this queue entry. The
+// lock records the branch name, so a pinned entry counts as in flight when its
+// branch is.
+func (r *Repo) inFlight(line string) bool {
 	info := r.readLockInfo()
-	return info.Held && info.Branch == branch
+	b, _ := parseEntry(line)
+	return info.Held && info.Branch == b
 }
 
 // queueHead returns the first branch without removing it: it stays queued
@@ -134,14 +184,15 @@ func (r *Repo) queueHead() (string, bool, error) {
 	return q[0], true, nil
 }
 
-func (r *Repo) queueRemove(branch string) error {
+// queueRemove drops the first line equal to entry.
+func (r *Repo) queueRemove(entry string) error {
 	return r.withQueueLock(func() error {
 		q, err := r.readQueueLocked()
 		if err != nil {
 			return err
 		}
-		for i, b := range q {
-			if b == branch {
+		for i, l := range q {
+			if l == entry {
 				q = append(q[:i:i], q[i+1:]...)
 				break
 			}

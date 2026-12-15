@@ -148,7 +148,7 @@ func (f *fixture) run() *RunReport {
 
 func (f *fixture) enqueue(dir, branch string) {
 	f.t.Helper()
-	if _, err := f.open(dir).Enqueue(branch); err != nil {
+	if _, err := f.open(dir).Enqueue(branch, ""); err != nil {
 		f.t.Fatalf("Enqueue(%s): %v", branch, err)
 	}
 }
@@ -395,17 +395,17 @@ func TestEnqueueValidation(t *testing.T) {
 	f.branch("t/ok", map[string]string{"ok.txt": "1\n"})
 	r := f.open(f.root)
 
-	if _, err := r.Enqueue("t/does-not-exist"); err == nil {
+	if _, err := r.Enqueue("t/does-not-exist", ""); err == nil {
 		t.Error("unknown branch must be refused")
 	}
-	if _, err := r.Enqueue("main"); err == nil {
+	if _, err := r.Enqueue("main", ""); err == nil {
 		t.Error("main must be refused")
 	}
-	first, err := r.Enqueue("t/ok")
+	first, err := r.Enqueue("t/ok", "")
 	if err != nil || first.Position != 1 || first.AlreadyQueued {
 		t.Fatalf("first enqueue: %+v %v", first, err)
 	}
-	again, err := r.Enqueue("t/ok")
+	again, err := r.Enqueue("t/ok", "")
 	if err != nil || !again.AlreadyQueued || again.Position != 1 {
 		t.Fatalf("duplicate enqueue should be a no-op: %+v %v", again, err)
 	}
@@ -868,7 +868,7 @@ func TestInvalidBranchNamesAreRefused(t *testing.T) {
 	f := newFixture(t)
 	r := f.open(f.root)
 	for _, name := range []string{"bad..name", "has space", "-dash", "x.lock", "@{-1}", "a~b", "trailing/", "foo.json/../x", "refs/heads/nope"} {
-		if _, err := r.Enqueue(name); err == nil {
+		if _, err := r.Enqueue(name, ""); err == nil {
 			t.Errorf("Enqueue(%q) should be refused", name)
 		}
 	}
@@ -1035,7 +1035,7 @@ exit 0
 	writeFile(t, filepath.Join(wt, "second.txt"), "2\n")
 	git(t, wt, "add", "-A")
 	git(t, wt, "commit", "-q", "-m", "more work")
-	res, err := f.open(wt).Enqueue("t/fl")
+	res, err := f.open(wt).Enqueue("t/fl", "")
 	if err != nil || res.AlreadyQueued || res.Position != 2 {
 		t.Fatalf("in-flight enqueue must append a duplicate: %+v %v", res, err)
 	}
@@ -1146,5 +1146,162 @@ func TestRemoveWorktreeRefusesPathsOutsideWorkDir(t *testing.T) {
 	r.removeWorktree(context.Background(), "")
 	if _, err := os.Stat(filepath.Join(outside, "file")); err != nil {
 		t.Error("removeWorktree deleted something outside workDir")
+	}
+}
+
+func TestPinnedEntryLandsThatSha(t *testing.T) {
+	f := newFixture(t)
+	wt := f.branch("t/pin", map[string]string{"pin.txt": "1\n"})
+	sha := git(t, wt, "rev-parse", "HEAD")
+	res, err := f.open(f.root).Enqueue("t/pin", sha)
+	if err != nil || res.Sha != sha {
+		t.Fatalf("Enqueue pinned: %+v %v", res, err)
+	}
+	if st, _ := f.open(f.root).Status(); len(st.Queue) != 1 || st.Queue[0] != "t/pin "+sha {
+		t.Fatalf("queue line: %v", st.Queue)
+	}
+	rep := f.run()
+	if len(rep.Results) != 1 || rep.Results[0].Status != StatusMerged || rep.Results[0].Sha != sha {
+		t.Fatalf("pinned entry should merge: %+v", rep.Results)
+	}
+	if p2 := git(t, f.root, "rev-parse", rep.Results[0].New+"^2"); p2 != sha {
+		t.Errorf("merged %s, want the pinned %s", p2, sha)
+	}
+	if st, _ := f.open(f.root).Status(); len(st.Queue) != 0 {
+		t.Errorf("queue not drained: %v", st.Queue)
+	}
+}
+
+func TestPinnedEntryRejectsWhenBranchMoved(t *testing.T) {
+	f := newFixture(t)
+	wt := f.branch("t/moved", map[string]string{"a.txt": "1\n"})
+	sha := git(t, wt, "rev-parse", "HEAD")
+	if _, err := f.open(f.root).Enqueue("t/moved", sha); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(wt, "late.txt"), "unreviewed\n")
+	git(t, wt, "add", "-A")
+	git(t, wt, "commit", "-q", "-m", "late commit")
+	before := f.mainSha()
+
+	rep := f.run()
+
+	if len(rep.Results) != 1 || rep.Results[0].Status != StatusRejected || rep.Results[0].Step != "resolve" {
+		t.Fatalf("moved pinned entry must be rejected at resolve: %+v", rep.Results)
+	}
+	if !strings.Contains(rep.Results[0].Output, "moved since it was enqueued") {
+		t.Errorf("output: %q", rep.Results[0].Output)
+	}
+	if f.mainSha() != before {
+		t.Error("main must not move")
+	}
+	if f.readLog("verify.log") != "" || f.readLog("risk.log") != "" {
+		t.Error("nothing of the moved branch may run")
+	}
+	if st, _ := f.open(f.root).Status(); len(st.Queue) != 0 {
+		t.Errorf("rejected entry must leave the queue: %v", st.Queue)
+	}
+}
+
+func TestEnqueuePinValidation(t *testing.T) {
+	f := newFixture(t)
+	wt := f.branch("t/v", map[string]string{"v.txt": "1\n"})
+	sha := git(t, wt, "rev-parse", "HEAD")
+	r := f.open(f.root)
+	for _, bad := range []string{sha[:12], strings.ToUpper(sha), sha + "0", "HEAD"} {
+		if _, err := r.Enqueue("t/v", bad); err == nil {
+			t.Errorf("sha %q must be refused", bad)
+		}
+	}
+	if _, err := r.Enqueue("t/v", f.mainSha()); err == nil || !strings.Contains(err.Error(), "not the pinned") {
+		t.Errorf("a sha the branch is not at must be refused: %v", err)
+	}
+	f.cfg["requireSha"] = true
+	f.writeConfig()
+	if _, err := f.open(f.root).Enqueue("t/v", ""); err == nil || !strings.Contains(err.Error(), "requireSha") {
+		t.Errorf("requireSha must refuse an unpinned enqueue: %v", err)
+	}
+	if res, err := f.open(f.root).Enqueue("t/v", sha); err != nil || res.Position != 1 {
+		t.Fatalf("pinned enqueue under requireSha: %+v %v", res, err)
+	}
+	if res, _ := f.open(f.root).Enqueue("t/v", sha); !res.AlreadyQueued {
+		t.Error("the same pinned entry is already queued")
+	}
+}
+
+func TestRecoveryRemovesPinnedEntry(t *testing.T) {
+	f := newFixture(t)
+	wt := f.branch("t/rp", map[string]string{"rp.txt": "1\n"})
+	sha := git(t, wt, "rev-parse", "HEAD")
+	if _, err := f.open(f.root).Enqueue("t/rp", sha); err != nil {
+		t.Fatal(err)
+	}
+	_, newSha := f.crashedMergePinned("t/rp", sha)
+	rep := f.run()
+	if len(rep.Results) != 1 || rep.Results[0].Status != StatusMerged || rep.Results[0].New != newSha {
+		t.Fatalf("recovered: %+v", rep.Results)
+	}
+	if st, _ := f.open(f.root).Status(); len(st.Queue) != 0 {
+		t.Errorf("pinned entry must leave the queue after recovery: %v", st.Queue)
+	}
+}
+
+// crashedMergePinned is crashedMerge for a pinned entry, as writePending records it.
+func (f *fixture) crashedMergePinned(branch, sha string) (base, newSha string) {
+	f.t.Helper()
+	base = f.mainSha()
+	tree := git(f.t, f.root, "merge-tree", "--write-tree", "main", sha)
+	newSha = git(f.t, f.root, "commit-tree", tree, "-p", base, "-p", sha, "-m", "merge "+branch)
+	git(f.t, f.root, "update-ref", "refs/heads/main", newSha, base)
+	b, _ := json.Marshal(map[string]any{
+		"branch": branch, "entry": branch + " " + sha, "base": base, "new": newSha,
+		"result": map[string]any{"branch": branch, "sha": sha, "status": "merged", "base": base, "new": newSha,
+			"riskLevel": "low", "risk": map[string]any{"level": "low", "reasons": []any{}}, "startedAt": now(), "finishedAt": now()},
+	})
+	writeFile(f.t, filepath.Join(f.root, ".git", "mq", "pending-merge.json"), string(b))
+	return base, newSha
+}
+
+func TestUnpinnedOrMalformedLineRejectedUnderRequireSha(t *testing.T) {
+	f := newFixture(t)
+	f.branch("t/legacy", map[string]string{"l.txt": "1\n"})
+	f.branch("t/bad-pin", map[string]string{"b.txt": "1\n"})
+	f.cfg["requireSha"] = true
+	f.writeConfig()
+	// Lines an older mq (or a hand edit) could have left behind.
+	writeFile(t, filepath.Join(f.root, ".git", "mq", "queue"), "t/legacy\nt/bad-pin ABC\n")
+	before := f.mainSha()
+
+	rep := f.run()
+
+	if len(rep.Results) != 2 {
+		t.Fatalf("want 2 results, got %+v", rep.Results)
+	}
+	for _, r := range rep.Results {
+		if r.Status != StatusRejected || r.Step != "resolve" {
+			t.Errorf("%s must be rejected at resolve: %+v", r.Branch, r)
+		}
+	}
+	if f.mainSha() != before || f.readLog("verify.log") != "" || f.readLog("risk.log") != "" {
+		t.Error("nothing of an unpinned or malformed entry may run or land")
+	}
+}
+
+func TestResolveRejectKeepsAnEarlierMergedResult(t *testing.T) {
+	f := newFixture(t)
+	wt := f.branch("t/x", map[string]string{"x.txt": "1\n"})
+	sha := git(t, wt, "rev-parse", "HEAD")
+	f.cfg["requireSha"] = true
+	f.writeConfig()
+	// A pinned entry, then a leftover unpinned line for the same branch.
+	writeFile(t, filepath.Join(f.root, ".git", "mq", "queue"), "t/x "+sha+"\nt/x\n")
+
+	rep := f.run()
+
+	if len(rep.Results) != 2 || rep.Results[0].Status != StatusMerged || rep.Results[1].Status != StatusRejected {
+		t.Fatalf("want merged then rejected: %+v", rep.Results)
+	}
+	if res := f.readResult("t/x"); res.Status != StatusMerged || res.Sha != sha {
+		t.Errorf("stored result must stay the merge: %+v", res)
 	}
 }

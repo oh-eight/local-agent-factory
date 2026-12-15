@@ -49,4 +49,4 @@ Create `docs/progress/<scope>.md` if missing, with the milestone's acceptance cr
 
 ## 6. Finish
 
-Commit plan and progress on the docs branch: `docs(<scope>): cut-list <milestone>`. It is docs-only, so `merge` can enqueue it after the owner's OK. Report the epic id, task count, and the ready set. Do not start building.
+Commit plan and progress on the docs branch: `docs(<scope>): cut-list <milestone>`. It is docs-only, so `merge` can enqueue it after the owner's OK, which covers the head sha you report (`node tooling/loop/src/loop.ts docs-check <branch>`). Report the branch head sha, the epic id, task count, and the ready set. Do not start building.

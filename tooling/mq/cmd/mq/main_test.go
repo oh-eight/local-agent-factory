@@ -117,6 +117,27 @@ func TestCLIJSON(t *testing.T) {
 		t.Fatalf("rejected run: code=%d %s", code, out)
 	}
 
+	// --sha pins the entry; it must be the branch's current head.
+	sh(t, repo, "git", "worktree", "add", "-q", "-b", "t/pin", filepath.Join(base, "wt3"), "main")
+	sh(t, filepath.Join(base, "wt3"), "git", "commit", "-q", "--allow-empty", "-m", "pinned")
+	head := strings.TrimSpace(sh(t, filepath.Join(base, "wt3"), "git", "rev-parse", "HEAD"))
+	if code, out := call(repo, "enqueue", "t/pin", "--sha", "0123456789012345678901234567890123456789", "--json"); code != 2 || !strings.Contains(string(out), "not the pinned") {
+		t.Errorf("enqueue at a sha the branch is not at: code=%d %s", code, out)
+	}
+	code, out = call(repo, "enqueue", "t/pin", "--sha="+head, "--json")
+	var pinned struct {
+		Sha string `json:"sha"`
+	}
+	if err := json.Unmarshal(out, &pinned); err != nil || code != 0 || pinned.Sha != head {
+		t.Fatalf("pinned enqueue: code=%d %s", code, out)
+	}
+	if code, _ := call(repo, "enqueue", "t/pin", "--sha"); code != 2 {
+		t.Error("--sha without a value must exit 2")
+	}
+	if code, _ := call(repo, "status", "--sha", head); code != 2 {
+		t.Error("--sha on status must exit 2")
+	}
+
 	if code, _ := call(repo, "bogus"); code != 2 {
 		t.Errorf("unknown command exit = %d, want 2", code)
 	}

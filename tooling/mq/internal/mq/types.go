@@ -14,6 +14,7 @@ const (
 // and returns from `mq run --json`.
 type Result struct {
 	Branch     string          `json:"branch"`
+	Sha        string          `json:"sha,omitempty"` // pinned sha the entry was enqueued with
 	Status     string          `json:"status"`
 	Step       string          `json:"step,omitempty"` // failing step on reject: resolve, merge, install, verify, cas
 	Command    string          `json:"command,omitempty"`
@@ -48,6 +49,7 @@ type RunReport struct {
 // EnqueueResult is the outcome of `mq enqueue`.
 type EnqueueResult struct {
 	Branch        string `json:"branch"`
+	Sha           string `json:"sha,omitempty"`
 	Position      int    `json:"position"` // 1-based
 	AlreadyQueued bool   `json:"alreadyQueued"`
 }
@@ -62,7 +64,7 @@ type LockInfo struct {
 
 // Status is the outcome of `mq status`.
 type Status struct {
-	Queue   []string `json:"queue"`
+	Queue   []string `json:"queue"` // "<branch>" or "<branch> <pinned sha>"
 	Lock    LockInfo `json:"lock"`
 	Results []Result `json:"results"` // newest first, capped
 }

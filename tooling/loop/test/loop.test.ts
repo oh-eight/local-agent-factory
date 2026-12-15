@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { awaitPush, land, preflightProblem, pushMark, pushState, redact } from '../src/loop.ts';
+import { awaitPush, docsCheck, land, preflightProblem, pushMark, pushState, redact } from '../src/loop.ts';
 
 const LOOP = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'loop.ts');
 const DRIVE = join(dirname(fileURLToPath(import.meta.url)), '..', 'drive.sh');
@@ -12,7 +12,12 @@ const DRIVE = join(dirname(fileURLToPath(import.meta.url)), '..', 'drive.sh');
 let base: string;
 let repo: string;
 let remote: string;
-const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+// No inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE (set when verify runs from a git hook): these tests
+// init repos and move refs, and must only ever touch the temp repos. Dropped from process.env itself, so every
+// spawn (git init, drive.sh, the CLI) and every in-process loop.ts call is covered.
+for (const k of Object.keys(process.env)) if (k.startsWith('GIT_')) delete process.env[k];
+const gitEnv = { ...process.env };
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: gitEnv }).trim();
 
 beforeAll(() => {
   base = realpathSync(mkdtempSync(join(tmpdir(), 'loop-')));
@@ -125,6 +130,140 @@ describe('await-push', () => {
   });
   it('redacts URL credentials in the returned tail', () => {
     expect(redact('fatal: https://bot:ghp_secret@github.com/x/y.git')).toBe('fatal: https://<redacted>@github.com/x/y.git');
+  });
+});
+
+describe('test isolation', () => {
+  it('runs with no inherited GIT_* variables', () => {
+    expect(Object.keys(process.env).filter((k) => k.startsWith('GIT_'))).toEqual([]);
+  });
+});
+
+describe('docs-check', () => {
+  // Each test builds its own branch off the current main, so tests stand alone under -t / .only.
+  let n = 0;
+  const fresh = () => {
+    const b = `docs/t${++n}`;
+    git(repo, 'branch', '-q', b, 'main');
+    return b;
+  };
+  const commitOn = (branch: string, files: Record<string, string>, opts: { symlink?: [string, string] } = {}) => {
+    git(repo, 'checkout', '-q', branch);
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      writeFileSync(join(repo, path), text);
+    }
+    if (opts.symlink) {
+      mkdirSync(dirname(join(repo, opts.symlink[1])), { recursive: true });
+      symlinkSync(opts.symlink[0], join(repo, opts.symlink[1]));
+    }
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-qm', 'edit');
+    git(repo, 'checkout', '-q', 'main');
+    return git(repo, 'rev-parse', branch);
+  };
+  it('classifies a docs-only branch and checks the sha the OK named', () => {
+    const b = fresh();
+    const head = commitOn(b, { 'docs/plans/x.md': '# plan\n' });
+    expect(docsCheck(repo, b)).toEqual({ ok: true, head_sha: head, files: 1 });
+    expect(docsCheck(repo, b, head)).toEqual({ ok: true, head_sha: head, files: 1 });
+  });
+  it('refuses when the branch moved since the OK, even to another docs-only head', () => {
+    const b = fresh();
+    const pinned = commitOn(b, { 'docs/a.md': 'a\n' });
+    commitOn(b, { 'docs/b.md': 'b\n' });
+    expect(docsCheck(repo, b, pinned)).toMatchObject({ ok: false, error: expect.stringMatching(/moved since the OK/) });
+  });
+  it('refuses a branch that touches anything outside docs/', () => {
+    const b = fresh();
+    commitOn(b, { 'docs/a.md': 'a\n', 'src/sneaky.ts': 'export const x = 1;\n' });
+    expect(docsCheck(repo, b)).toMatchObject({ ok: false, non_docs: ['src/sneaky.ts'], error: expect.stringMatching(/not docs-only/) });
+  });
+  it('is case-sensitive about the docs/ prefix', () => {
+    const b = fresh();
+    commitOn(b, { 'Docs/x.ts': 'x\n' });
+    expect(docsCheck(repo, b)).toMatchObject({ ok: false, non_docs: ['Docs/x.ts'] });
+  });
+  it('does not trim a root-level name that starts with whitespace', () => {
+    const b = fresh();
+    commitOn(b, { ' docs/x.md': 'x\n' });
+    expect(docsCheck(repo, b)).toMatchObject({ ok: false, non_docs: [' docs/x.md'] });
+  });
+  it('refuses symlinks and .git* names in any case or segment under docs/', () => {
+    // Index plumbing: a case-insensitive filesystem can't hold .gitattributes and .GitAttributes side by side.
+    const b = fresh();
+    git(repo, 'checkout', '-q', b);
+    const blob = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: 'x\n', encoding: 'utf8', env: gitEnv }).trim();
+    for (const [mode, path] of [
+      ['100644', 'docs/.gitattributes'],
+      ['100644', 'docs/.GitAttributes'],
+      ['100644', 'docs/.GitHub/x.md'],
+      ['100644', 'docs/ok.md'],
+      ['120000', 'docs/src-link'],
+    ]) git(repo, 'update-index', '--add', '--cacheinfo', `${mode},${blob},${path}`);
+    git(repo, 'commit', '-qm', 'control files');
+    git(repo, 'reset', '-q', '--hard');
+    git(repo, 'checkout', '-q', '-f', 'main');
+    const out = docsCheck(repo, b) as { ok: boolean; non_docs: string[] };
+    expect(out.ok).toBe(false);
+    expect([...out.non_docs].sort()).toEqual(['docs/.GitAttributes', 'docs/.GitHub/x.md', 'docs/.gitattributes', 'docs/src-link']);
+  });
+  it('refuses a non-ASCII path under docs/', () => {
+    const b = fresh();
+    commitOn(b, { 'docs/‌.gitattributes': 'x\n', 'docs/café.md': 'x\n' });
+    expect(docsCheck(repo, b)).toMatchObject({ ok: false });
+    expect((docsCheck(repo, b) as { non_docs: string[] }).non_docs).toHaveLength(2);
+  });
+  it('refuses a gitlink under docs/', () => {
+    const b = fresh();
+    git(repo, 'checkout', '-q', b);
+    git(repo, 'update-index', '--add', '--cacheinfo', `160000,${git(repo, 'rev-parse', 'main')},docs/sub`);
+    git(repo, 'commit', '-qm', 'gitlink');
+    git(repo, 'checkout', '-q', 'main');
+    expect(docsCheck(repo, b)).toMatchObject({ ok: false, non_docs: ['docs/sub'] });
+  });
+  it('lists the source of a rename from src/ into docs/', () => {
+    const b = fresh();
+    git(repo, 'checkout', '-q', b);
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    git(repo, 'mv', '.claude/agents/reviewer.md', 'docs/reviewer.md');
+    git(repo, 'commit', '-qm', 'move into docs');
+    git(repo, 'checkout', '-q', 'main');
+    expect(docsCheck(repo, b)).toMatchObject({ ok: false, non_docs: ['.claude/agents/reviewer.md'] });
+  });
+  it('judges what the merge changes on main, not one merge base (criss-cross)', () => {
+    // A and B each merge the other's first commit: two merge bases. B's own diff from one base is docs-only,
+    // but merging B into main (= A) also brings in a src/ change.
+    const a = fresh();
+    const b = fresh();
+    const a1 = commitOn(a, { 'docs/a1.md': 'a1\n' });
+    const b1 = commitOn(b, { 'src/b1.ts': 'b1\n' });
+    git(repo, 'checkout', '-q', a);
+    git(repo, 'merge', '-q', '--no-edit', '--no-ff', b1);
+    git(repo, 'checkout', '-q', b);
+    git(repo, 'merge', '-q', '--no-edit', '--no-ff', a1);
+    git(repo, 'checkout', '-q', 'main');
+    commitOn(b, { 'docs/b2.md': 'b2\n' });
+    const main = git(repo, 'rev-parse', 'main');
+    git(repo, 'update-ref', 'refs/heads/main', git(repo, 'rev-parse', a));
+    try {
+      const out = docsCheck(repo, b);
+      expect(out.ok).toBe(true); // b's src change is already in main via a: the merge itself is docs-only
+      expect(out.files).toBe(1);
+    } finally {
+      git(repo, 'update-ref', 'refs/heads/main', main);
+      git(repo, 'checkout', '-q', '-f', 'main');
+    }
+  });
+  it('refuses a branch whose merge changes nothing', () => {
+    const b = fresh();
+    expect(docsCheck(repo, b)).toMatchObject({ ok: false, files: 0 });
+  });
+  it('refuses bad input before touching git', () => {
+    expect(docsCheck(repo, '--output=/tmp/x')).toMatchObject({ ok: false, error: expect.stringMatching(/bad branch/) });
+    expect(docsCheck(repo, 'docs/../main')).toMatchObject({ ok: false, error: expect.stringMatching(/bad branch/) });
+    expect(docsCheck(repo, 'docs/t1', 'abc1234')).toMatchObject({ ok: false, error: expect.stringMatching(/40-hex/) });
+    expect(docsCheck(repo, 'docs/none')).toMatchObject({ ok: false, error: expect.stringMatching(/no local branch/) });
   });
 });
 

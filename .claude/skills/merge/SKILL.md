@@ -10,7 +10,8 @@ Input: a branch with a `pass` review for its current head sha. Only `mq` advance
 ## 1. Preconditions
 
 - Code branch: `git rev-parse <branch>` must equal the review's `head_sha`. A new commit since the review means review again. No `pass`: stop. Do not merge `main` into the branch; mq merges and rejects on conflict.
-- Docs-only branch (`git diff --name-only main...<branch>` is all under `docs/**`: blueprint, cut-list, plans, progress ticks): enqueue after a reviewer `pass` or the owner's explicit OK.
+- Docs-only branch (what merging it changes on `main` is only regular files under `docs/**`: blueprint, cut-list, plans, progress ticks; `node tooling/loop/src/loop.ts docs-check <branch>` decides it and prints its `head_sha`): it needs a reviewer `pass` for that head or the owner's explicit OK naming that sha. If the OK named no sha or a different one, show the owner the current head and ask again. Right before enqueue, `node tooling/loop/src/loop.ts docs-check <branch> <approved sha>`; `ok:false` (the branch moved, or now changes anything else): do not enqueue; it is a code branch that needs a reviewer `pass` for its current head, and tell the owner.
+- Every enqueue is pinned: `--sha` is the head that passed review (code) or the approved sha (docs-only). With `requireSha` in `mq.json` (the example sets it), mq refuses an unpinned enqueue, refuses a sha the branch is not at, rejects at step `resolve` an entry whose branch has moved (or a queue line with no or a malformed pin), and otherwise merges exactly that commit.
 
 ## 2. Risk pre-check (informs, never blocks)
 
@@ -28,18 +29,18 @@ The orchestrator's `review-prep` output already carries this result (`risk`) and
 ## 3. Enqueue and run
 
 ```bash
-mq enqueue <branch> --json     # {"branch","position","alreadyQueued"}
+mq enqueue <branch> --sha <reviewed or approved head sha> --json     # {"branch","sha","position","alreadyQueued"}
 mq run --json
 ```
 
 When `pushCommand` is set, mq pushes in the background after each merge. Run `node tooling/loop/src/loop.ts push-mark` right before `mq run` (it prints `{"ok":true,"mark":N}`), and after it call `node tooling/loop/src/loop.ts await-push <N> <number of merged results>` once instead of watching `push.log`. It blocks up to 2 minutes until those pushes have their `[exit N]` lines, fetches, and prints `unpushed` (0 means pushed), `last_exit` and a redacted log tail. Any `ok:false` (a timeout, or `unpushed` above 0) or a non-zero `last_exit`: stop and tell the owner. Never force-push.
 
-`run` exits 0 (all landed or skipped) or 1 (a branch was rejected or left queued). Stdout is one JSON: `{"results":[...],"casRetries":n,"error"?}`. Find your branch in `results[]` by `.branch` (it may process others first). Exit 2 with `{"error"}` (dirty main worktree, failed resume hook, interrupted): stop and tell the owner, change nothing. `mq status --json` shows queue and lock holder. The lock is `<git-common-dir>/mq/lock`; never delete it.
+`run` exits 0 (all landed or skipped) or 1 (a branch was rejected or left queued). Stdout is one JSON: `{"results":[...],"casRetries":n,"error"?}`. Find your entry in `results[]` by `.branch` and `.sha` together (it may process others first, and an older entry of the same branch can come back rejected in the same run). Report any result that matches no entry you enqueued (a leftover or hand-written queue line) to the owner. Exit 2 with `{"error"}` (dirty main worktree, failed resume hook, interrupted, a sha the branch is not at): stop and tell the owner, change nothing. If mq rejects `--sha` or `requireSha` as unknown, its binary predates pinning: rebuild it (`cd tooling/mq && go build -o bin/mq ./cmd/mq`) and enqueue again; never enqueue unpinned. `mq status --json` shows queue and lock holder. The lock is `<git-common-dir>/mq/lock`; never delete it.
 
 ## 4. Outcomes by `status`
 
-- **merged:** note `new`. mq's `riskLevel` is authoritative: if `high` (even when the pre-check said low), spawn `security-reviewer` on `<base>..<new>` if not yet run, and tell the owner production is held, with `risk` reasons. Show `warnings` and a failed `postMerge` to the owner. Then `node tooling/loop/src/loop.ts land <id> <new>` (bd close + wt remove). A docs-only branch (step 1) has no bead: run `wt remove <branch>` only after `git merge-base --is-ancestor refs/heads/<branch> main` succeeds, otherwise keep the worktree and tell the owner. A code branch always goes through `land`. A docs-only branch that is skipped or rejected keeps its worktree; tell the owner.
-- **rejected:** read `step` (`resolve`, `merge`, `install`, `verify`), `command`, `exitCode`, `output`. Bounce to the bead:
+- **merged:** note `new`. First check `git rev-parse <new>^2` (mq always merges `--no-ff`) equals the sha you passed to `--sha` (the reviewer's `head_sha`, or the sha the owner's OK named), not the result's own `sha` field. For a docs-only branch also check `git diff --name-only --no-renames <base> <new>` is still only under `docs/` (main may have moved since docs-check). If either check fails: hold production, spawn `security-reviewer` on `<base>..<new>` and tell the owner. mq's `riskLevel` is authoritative: if `high` (even when the pre-check said low), spawn `security-reviewer` on `<base>..<new>` if not yet run, and tell the owner production is held, with `risk` reasons. Show `warnings` and a failed `postMerge` to the owner. Then `node tooling/loop/src/loop.ts land <id> <new>` (bd close + wt remove). A docs-only branch (step 1) has no bead: run `wt remove <branch>` only after `git merge-base --is-ancestor refs/heads/<branch> main` succeeds, otherwise keep the worktree and tell the owner. A code branch always goes through `land`. A docs-only branch that is skipped or rejected keeps its worktree; tell the owner.
+- **rejected:** read `step` (`resolve`, `merge`, `install`, `verify`), `command`, `exitCode`, `output`. `resolve` with "moved since it was enqueued": the branch got commits after review; review its new head, then enqueue that sha. Otherwise bounce to the bead:
   ```bash
   bd unclaim <id>
   bd comment <id> "mq rejected at <step> (exit <code>): <one-line cause>. <output tail>"

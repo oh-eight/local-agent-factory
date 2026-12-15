@@ -112,31 +112,32 @@ func (r *Repo) runNext(ctx context.Context, rep *RunReport, attempts, casLosses 
 	}
 	defer lock.release()
 
-	branch, ok, err := r.queueHead()
+	entry, ok, err := r.queueHead()
 	if err != nil || !ok {
 		return true, err
 	}
+	branch, pin := parseEntry(entry)
 	_ = lock.setBranch(branch)
 	if err := r.ensureMainWorktreeClean(ctx); err != nil {
 		return true, err
 	}
 
-	attempts[branch]++
-	r.logf("%s: attempt %d", branch, attempts[branch])
-	res, casLost, err := r.processBranch(ctx, branch)
+	attempts[entry]++
+	r.logf("%s: attempt %d", branch, attempts[entry])
+	res, casLost, err := r.processBranch(ctx, branch, pin)
 	if err != nil {
 		return true, err
 	}
-	res.Attempts = attempts[branch]
+	res.Attempts = attempts[entry]
 
 	if casLost {
 		// main moved under us. The branch is still at the queue head; just go
 		// round again on the new tip, unless it keeps losing.
-		casLosses[branch]++
+		casLosses[entry]++
 		rep.CASRetries++
-		if casLosses[branch] > r.cfg.MaxCASRetries {
+		if casLosses[entry] > r.cfg.MaxCASRetries {
 			res.Status, res.Step = StatusRequeued, "cas"
-			res.Output = fmt.Sprintf("main moved %d times during verification; branch left at the head of the queue. Something other than mq is advancing %s.", casLosses[branch], r.cfg.MainBranch)
+			res.Output = fmt.Sprintf("main moved %d times during verification; branch left at the head of the queue. Something other than mq is advancing %s.", casLosses[entry], r.cfg.MainBranch)
 			rep.Results = append(rep.Results, res)
 			_ = r.writeResult(res)
 			r.logf("%s: %s", branch, res.Output)
@@ -150,9 +151,10 @@ func (r *Repo) runNext(ctx context.Context, rep *RunReport, attempts, casLosses 
 	// releasing even if we were just told to stop. context.WithoutCancel keeps
 	// SIGINT/SIGTERM/SIGHUP from leaving a merge half-recorded.
 	bg := context.WithoutCancel(ctx)
-	if res.Status == StatusSkipped {
-		// A duplicate entry for an already-merged branch must not replace the
-		// merged result agents are reading.
+	if res.Status == StatusSkipped || (res.Status == StatusRejected && res.Step == "resolve") {
+		// A duplicate (or a stale unpinned or moved) entry for an
+		// already-merged branch must not replace the merged result agents are
+		// reading; the run report still carries this outcome.
 		if prev, ok := r.readResult(branch); !ok || prev.Status != StatusMerged {
 			if err := r.writeResult(res); err != nil {
 				return true, err
@@ -161,7 +163,7 @@ func (r *Repo) runNext(ctx context.Context, rep *RunReport, attempts, casLosses 
 	} else if err := r.writeResult(res); err != nil {
 		return true, err
 	}
-	if err := r.queueRemove(branch); err != nil {
+	if err := r.queueRemove(entry); err != nil {
 		return true, err
 	}
 
@@ -235,8 +237,8 @@ func short(sha string) string {
 // processBranch builds, verifies and (if green) lands one branch. The lock is
 // held by the caller. A non-nil error is infrastructure failure or
 // cancellation and does not reject the branch.
-func (r *Repo) processBranch(ctx context.Context, branch string) (res Result, casLost bool, err error) {
-	res = Result{Branch: branch, StartedAt: now()}
+func (r *Repo) processBranch(ctx context.Context, branch, pin string) (res Result, casLost bool, err error) {
+	res = Result{Branch: branch, Sha: pin, StartedAt: now()}
 	finish := func() (Result, bool, error) { res.FinishedAt = now(); return res, false, nil }
 	reject := func(step, cmd string, code int, out string) (Result, bool, error) {
 		res.Status, res.Step, res.Command, res.ExitCode, res.Output = StatusRejected, step, cmd, code, tail(out)
@@ -250,12 +252,24 @@ func (r *Repo) processBranch(ctx context.Context, branch string) (res Result, ca
 		}
 		return reject("resolve", "", 1, err.Error())
 	}
+	// Re-check at run time: a queue line may predate requireSha or pinning, or
+	// may have been written by hand. Nothing of such an entry runs.
+	if pin == "" && r.cfg.RequireSha {
+		return reject("resolve", "", 1, fmt.Sprintf("%s is queued without a pinned sha and mq.json sets requireSha: enqueue it again with --sha <reviewed head>", branch))
+	}
+	if pin != "" && !isFullSha(pin) {
+		return reject("resolve", "", 1, fmt.Sprintf("%s is queued with a malformed pin %q", branch, pin))
+	}
 	branchSha, err := r.refSha(ctx, "refs/heads/"+branch)
 	if err != nil {
 		if ctx.Err() != nil {
 			return res, false, ctx.Err()
 		}
 		return reject("resolve", "", 1, fmt.Sprintf("branch %q no longer exists", branch))
+	}
+	if pin != "" && branchSha != pin {
+		// Moved since it was reviewed and enqueued: land nothing, run nothing of it.
+		return reject("resolve", "", 1, fmt.Sprintf("%s moved since it was enqueued: pinned %s, now %s; review the new head and enqueue it again", branch, pin, branchSha))
 	}
 	base, err := r.refSha(ctx, mainRef)
 	if err != nil {
@@ -519,6 +533,7 @@ func (r *Repo) spawnDetached(cmdline string) {
 // still there at the start of a run, mq died in between.
 type pendingMerge struct {
 	Branch string  `json:"branch"`
+	Entry  string  `json:"entry,omitempty"` // queue line; absent in records from before pinning
 	Base   string  `json:"base"`
 	New    string  `json:"new"`
 	Result *Result `json:"result,omitempty"` // everything known so far (risk, warnings...)
@@ -528,7 +543,7 @@ func (r *Repo) pendingPath() string { return filepath.Join(r.mqDir, "pending-mer
 
 func (r *Repo) writePending(res Result) error {
 	res.Status = StatusMerged
-	b, err := json.MarshalIndent(pendingMerge{Branch: res.Branch, Base: res.Base, New: res.New, Result: &res}, "", "  ")
+	b, err := json.MarshalIndent(pendingMerge{Branch: res.Branch, Entry: entryLine(res.Branch, res.Sha), Base: res.Base, New: res.New, Result: &res}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -604,7 +619,11 @@ func (r *Repo) recoverPending(ctx context.Context, rep *RunReport) error {
 	if err := r.writeResult(res); err != nil {
 		return err
 	}
-	if err := r.queueRemove(pm.Branch); err != nil {
+	entry := pm.Entry
+	if entry == "" {
+		entry = pm.Branch
+	}
+	if err := r.queueRemove(entry); err != nil {
 		return err
 	}
 	lock.release()
