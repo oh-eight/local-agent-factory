@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -106,6 +106,22 @@ describe('await-push', () => {
     expect(await awaitPush(repo, m2, 1, 0.05, 10)).toMatchObject({ ok: false, seen: 0, expected: 1 });
     appendFileSync(log(), PUSH);
     expect(await awaitPush(repo, m2, 1, 0.05, 10)).toMatchObject({ ok: false, pending: 1 });
+  });
+  it('without an origin remote, reports ok only when nothing was expected to push', async () => {
+    const local = join(base, 'no-remote');
+    execFileSync('git', ['init', '-q', '-b', 'main', local]);
+    mkdirSync(join(local, '.git', 'mq'), { recursive: true });
+    writeFileSync(join(local, '.git', 'mq', 'push.log'), `${PUSH}[exit 0]\n`);
+    expect(await awaitPush(local, 0, 1, 5, 10)).toMatchObject({ ok: false, unpushed: null, note: 'no origin remote' });
+    expect(await awaitPush(local, 0, 0, 5, 10)).toMatchObject({ ok: true, note: 'no origin remote' });
+  });
+  it('CLI runs through a symlinked path with a space', () => {
+    const link = join(base, 'lp link');
+    mkdirSync(link);
+    symlinkSync(dirname(dirname(LOOP)), join(link, 'loop'));
+    const r = spawnSync('node', [join(link, 'loop', 'src', 'loop.ts'), 'push-mark'], { cwd: repo, encoding: 'utf8' });
+    expect(r.status).toBe(0);
+    expect(JSON.parse(r.stdout.trim())).toMatchObject({ ok: true });
   });
   it('redacts URL credentials in the returned tail', () => {
     expect(redact('fatal: https://bot:ghp_secret@github.com/x/y.git')).toBe('fatal: https://<redacted>@github.com/x/y.git');

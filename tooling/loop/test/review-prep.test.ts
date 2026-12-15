@@ -134,11 +134,16 @@ describe('prep', () => {
   });
 
   it('CLI runs through a symlinked path', () => {
-    const link = join(mkdtempSync(join(tmpdir(), 'rp link ')), 'loop');
-    symlinkSync(join(dirname(CLI), '..'), link);
-    const r = spawnSync('node', [join(link, 'src', 'review-prep.ts')], { encoding: 'utf8' });
-    expect(r.status).toBe(2);
-    expect(JSON.parse(r.stdout.trim())).toMatchObject({ ok: false });
+    const dir = mkdtempSync(join(tmpdir(), 'rp link '));
+    try {
+      const link = join(dir, 'loop');
+      symlinkSync(join(dirname(CLI), '..'), link);
+      const r = spawnSync('node', [join(link, 'src', 'review-prep.ts')], { encoding: 'utf8' });
+      expect(r.status).toBe(2);
+      expect(JSON.parse(r.stdout.trim())).toMatchObject({ ok: false });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('runs the risk classifier unless told not to', () => {
