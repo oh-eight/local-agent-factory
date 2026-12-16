@@ -57,6 +57,8 @@
       "Bash(bd close *)",
       "Bash(rg *)",
       "Bash(node tooling/risk/src/cli.ts *)",
+      "Bash(node tooling/loop/src/loop.ts *)",
+      "Bash(node tooling/loop/src/review-prep.ts *)",
       "Bash(wt add *)",
       "Bash(wt cd *)",
       "Bash(wt list *)",
