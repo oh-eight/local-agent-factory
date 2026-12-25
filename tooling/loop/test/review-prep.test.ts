@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -161,6 +161,23 @@ describe('prep', () => {
     const r2 = spawnSync('node', [CLI, '--repo', repo, '--bead', 'ex-x.1', '--branch', 't/nope', '--owns', '**', '--no-risk'], { encoding: 'utf8' });
     expect(r2.status).toBe(2);
     expect(JSON.parse(r2.stdout.trim())).toMatchObject({ ok: false });
+  });
+
+  it('CLI refuses the test-only flags outside the test runner', () => {
+    const env = { ...process.env };
+    delete env.VITEST;
+    for (const flags of [['--owns', '**'], ['--no-risk'], ['--repo', repo], ['--base', 't/ex-x.1']]) {
+      const r = spawnSync('node', [CLI, '--bead', 'ex-x.1', '--branch', 't/ex-x.1', ...flags], { encoding: 'utf8', cwd: repo, env });
+      expect(r.status).toBe(2);
+      expect(JSON.parse(r.stdout.trim())).toMatchObject({ ok: false, error: expect.stringContaining('test-only') });
+    }
+  });
+
+  it('reports the base it diffed against', () => {
+    const out = prep({ repo, bead: 'ex-x.1', branch: 't/ex-x.1', base: 'main', owns: ['**'], risk: false });
+    expect(out.base).toBe('main');
+    expect(out.base_sha).toBe(git('rev-parse', 'refs/heads/main').trim());
+    expect(out.repo).toBe(realpathSync(repo));
   });
 
   it('CLI prints one JSON line and exits 1 on an ownership breach', () => {
