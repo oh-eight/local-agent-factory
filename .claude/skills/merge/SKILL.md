@@ -9,14 +9,14 @@ Input: a branch with a `pass` review for its current head sha. Only `mq` advance
 
 ## 1. Preconditions
 
-- Code branch: `git rev-parse <branch>` must equal the review's `head_sha`. A new commit since the review means review again. No `pass`: stop. Do not merge `main` into the branch; mq merges and rejects on conflict.
+- Code branch: `git rev-parse --verify refs/heads/<branch>^{commit}` must equal the review's `head_sha`. A new commit since the review means review again. No `pass`: stop. Do not merge `main` into the branch; mq merges and rejects on conflict.
 - Docs-only branch (what merging it changes on `main` is only regular files under `docs/**`: blueprint, cut-list, plans, progress ticks; `node tooling/loop/src/loop.ts docs-check <branch>` decides it and prints its `head_sha`): it needs a reviewer `pass` for that head or the owner's explicit OK naming that sha. If the OK named no sha or a different one, show the owner the current head and ask again. Right before enqueue, `node tooling/loop/src/loop.ts docs-check <branch> <approved sha>`; `ok:false` (the branch moved, or now changes anything else): do not enqueue; it is a code branch that needs a reviewer `pass` for its current head, and tell the owner.
 - Every enqueue is pinned: `--sha` is the head that passed review (code) or the approved sha (docs-only). With `requireSha` in `mq.json` (the example sets it), mq refuses an unpinned enqueue, refuses a sha the branch is not at, rejects at step `resolve` an entry whose branch has moved (or a queue line with no or a malformed pin), and otherwise merges exactly that commit.
 
 ## 2. Risk pre-check (informs, never blocks)
 
 ```bash
-node tooling/risk/src/cli.ts --range main..<branch> --json     # {"level","reasons":[...]}
+node tooling/risk/src/cli.ts --range refs/heads/main..refs/heads/<branch> --json     # {"level","reasons":[...]}
 ```
 
 If the classifier is missing, treat as `high`. **High lands on `main`, but production deploy waits for the owner's sign-off.**
@@ -39,7 +39,7 @@ When `pushCommand` is set, mq pushes in the background after each merge. Run `no
 
 ## 4. Outcomes by `status`
 
-- **merged:** note `new`. First check `git rev-parse <new>^2` (mq always merges `--no-ff`) equals the sha you passed to `--sha` (the reviewer's `head_sha`, or the sha the owner's OK named), not the result's own `sha` field. For a docs-only branch also check `git diff --name-only --no-renames <base> <new>` is still only under `docs/` (main may have moved since docs-check). If either check fails: hold production, spawn `security-reviewer` on `<base>..<new>` and tell the owner. mq's `riskLevel` is authoritative: if `high` (even when the pre-check said low), spawn `security-reviewer` on `<base>..<new>` if not yet run, and tell the owner production is held, with `risk` reasons. Show `warnings` and a failed `postMerge` to the owner. Then `node tooling/loop/src/loop.ts land <id> <new>` (bd close + wt remove). A docs-only branch (step 1) has no bead: run `wt remove <branch>` only after `git merge-base --is-ancestor refs/heads/<branch> main` succeeds, otherwise keep the worktree and tell the owner. A code branch always goes through `land`. A docs-only branch that is skipped or rejected keeps its worktree; tell the owner.
+- **merged:** note `new`. First check `git rev-parse <new>^2` (mq always merges `--no-ff`) equals the sha you passed to `--sha` (the reviewer's `head_sha`, or the sha the owner's OK named), not the result's own `sha` field. For a docs-only branch also check `git diff --name-only --no-renames <base> <new>` is still only under `docs/` (main may have moved since docs-check). If either check fails: hold production, spawn `security-reviewer` on `<base>..<new>` and tell the owner. mq's `riskLevel` is authoritative: if `high` (even when the pre-check said low), spawn `security-reviewer` on `<base>..<new>` if not yet run, and tell the owner production is held, with `risk` reasons. Show `warnings` and a failed `postMerge` to the owner. Then `node tooling/loop/src/loop.ts land <id> <new>` (bd close + wt remove). A docs-only branch (step 1) has no bead: run `wt remove <branch>` only after `git merge-base --is-ancestor refs/heads/<branch> refs/heads/main` succeeds, otherwise keep the worktree and tell the owner. A code branch always goes through `land`. A docs-only branch that is skipped or rejected keeps its worktree; tell the owner.
 - **rejected:** read `step` (`resolve`, `merge`, `install`, `verify`), `command`, `exitCode`, `output`. `resolve` with "moved since it was enqueued": the branch got commits after review; review its new head, then enqueue that sha. Otherwise bounce to the bead:
   ```bash
   bd unclaim <id>

@@ -3,7 +3,7 @@
 // Ownership check, full diff, round delta diff, risk level, worktree path, head sha.
 // Prints one JSON line so the orchestrator's context grows by ~300 tokens, not five tool results.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -28,7 +28,7 @@ type Out = {
 
 const RISK_CLI = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'risk', 'src', 'cli.ts');
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const SAFE_REF = /^[A-Za-z0-9][A-Za-z0-9._\/-]*$/;
+const SAFE_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 
 export function checkInputs(bead: string, branch: string, base: string): void {
   if (!SAFE_ID.test(bead) || bead.includes('..')) throw new Error(`bad bead id: ${bead}`);
@@ -113,6 +113,12 @@ function isAncestor(repo: string, a: string, b: string): boolean {
   }
 }
 
+/** Remove whatever is at `path` (a planted symlink is unlinked, not followed), then create it exclusively. */
+function writeFresh(path: string, text: string): void {
+  rmSync(path, { force: true });
+  writeFileSync(path, text, { flag: 'wx', mode: 0o600 });
+}
+
 export function prep(opts: { repo: string; bead: string; branch: string; base: string; owns?: string[]; risk: boolean; prev?: string }): Out {
   const { repo, bead, branch, base } = opts;
   checkInputs(bead, branch, base);
@@ -120,14 +126,18 @@ export function prep(opts: { repo: string; bead: string; branch: string; base: s
   const mainRoot = join(common, '..');
   const scratch = join(mainRoot, '.worktrees', '.scratch');
   mkdirSync(scratch, { recursive: true });
-  const head = git(repo, ['rev-parse', '--verify', '--end-of-options', `${branch}^{commit}`]).trim();
+  // Implementers can write under .worktrees/: never follow a planted symlink out of it.
+  if (!lstatSync(scratch).isDirectory()) throw new Error(`${scratch} is not a real directory`);
+  // refs/heads/ only: a tag named like the base or branch must not move the diff's merge-base.
+  const head = git(repo, ['rev-parse', '--verify', '--end-of-options', `refs/heads/${branch}^{commit}`]).trim();
+  const baseSha = git(repo, ['rev-parse', '--verify', '--end-of-options', `refs/heads/${base}^{commit}`]).trim();
   // --no-renames: a rename must list its source path too, or moving an unowned file into owned territory passes.
-  const files = git(repo, ['diff', '--name-only', '--no-renames', '--no-ext-diff', '-z', '--end-of-options', `${base}...${branch}`, '--'])
+  const files = git(repo, ['diff', '--name-only', '--no-renames', '--no-ext-diff', '-z', '--end-of-options', `${baseSha}...${head}`, '--'])
     .split('\0')
     .filter(Boolean);
   const owns = opts.owns ?? ownsFromBead(repo, bead);
   const diff = join(scratch, `${bead}.diff`);
-  writeFileSync(diff, git(repo, ['diff', '--text', '--no-textconv', '--no-ext-diff', '--end-of-options', `${base}...${branch}`, '--']));
+  writeFresh(diff, git(repo, ['diff', '--text', '--no-textconv', '--no-ext-diff', '--end-of-options', `${baseSha}...${head}`, '--']));
   const breach = owns.length ? ownsBreach(files, owns) : files;
   // Round delta: the caller (orchestrator or merge) names the head its last reviewer of this kind saw.
   // No state file: nothing the implementer can write decides what the reviewer reads in full.
@@ -138,14 +148,14 @@ export function prep(opts: { repo: string; bead: string; branch: string; base: s
     if (breach.length === 0) {
       delta = join(scratch, `${bead}-${opts.prev.slice(0, 12)}..${head.slice(0, 12)}.diff`);
       // Limited to the branch's own files: a rework `git merge main` would otherwise drag main's changes in.
-      writeFileSync(delta, git(repo, ['diff', '--text', '--no-textconv', '--no-ext-diff', '--no-renames', '--end-of-options', `${opts.prev}..${head}`, '--', ...files.map((f) => `:(literal)${f}`)]));
+      writeFresh(delta, git(repo, ['diff', '--text', '--no-textconv', '--no-ext-diff', '--no-renames', '--end-of-options', `${opts.prev}..${head}`, '--', ...files.map((f) => `:(literal)${f}`)]));
     }
   }
   let risk: unknown = null;
   if (opts.risk) {
     try {
       risk = JSON.parse(
-        execFileSync(process.execPath, [RISK_CLI, '--repo', repo, '--range', `${base}..${branch}`, '--json'], {
+        execFileSync(process.execPath, [RISK_CLI, '--repo', repo, '--range', `${baseSha}..${head}`, '--json'], {
           encoding: 'utf8',
         }),
       );

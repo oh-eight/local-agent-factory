@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -171,5 +171,51 @@ describe('prep', () => {
     const out = JSON.parse(lines[0]!) as { owns_breach: string[] };
     expect(out.owns_breach).toContain('tests/cluster.test.ts');
     expect(existsSync(join(repo, '.worktrees', '.scratch', 'ex-c.1.diff'))).toBe(true);
+  });
+});
+
+describe('hostile refs and scratch entries', () => {
+  it('a tag shadowing main does not move the merge-base past unreviewed commits', () => {
+    git('checkout', '-qb', 't/ex-tag.1', 'main');
+    write('packages/core/src/evil.ts', 'export const evil = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'payload');
+    git('tag', 'main');
+    write('packages/core/src/fine.ts', 'export const fine = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'benign');
+    git('checkout', '-q', 'main');
+    try {
+      const out = prep({ repo, bead: 'ex-tag.1', branch: 't/ex-tag.1', base: 'main', owns: ['packages/core/src/fine.ts'], risk: false });
+      expect(out.owns_breach).toContain('packages/core/src/evil.ts');
+      expect(readFileSync(out.diff, 'utf8')).toContain('evil.ts');
+    } finally {
+      git('tag', '-d', 'main');
+    }
+  });
+
+  it('a planted symlink at the diff path is replaced, never written through', () => {
+    const target = join(repo, 'victim.txt');
+    writeFileSync(target, 'untouched\n');
+    mkdirSync(join(repo, '.worktrees', '.scratch'), { recursive: true });
+    const link = join(repo, '.worktrees', '.scratch', 'ex-x.1.diff');
+    rmSync(link, { force: true });
+    symlinkSync(target, link);
+    const out = prep({ repo, bead: 'ex-x.1', branch: 't/ex-x.1', base: 'main', owns: ['packages/core/src/cluster/**', 'tests/**', 'packages/core/src/index.ts'], risk: false });
+    expect(readFileSync(target, 'utf8')).toBe('untouched\n');
+    expect(readFileSync(out.diff, 'utf8')).toContain('cluster/c.ts');
+  });
+
+  it('refuses a scratch directory that is a symlink', () => {
+    const scratch = join(repo, '.worktrees', '.scratch');
+    const elsewhere = mkdtempSync(join(tmpdir(), 'scratch-elsewhere-'));
+    rmSync(scratch, { recursive: true, force: true });
+    symlinkSync(elsewhere, scratch);
+    try {
+      expect(() => prep({ repo, bead: 'ex-x.1', branch: 't/ex-x.1', base: 'main', owns: ['**'], risk: false })).toThrow(/not a real directory/);
+    } finally {
+      unlinkSync(scratch);
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
   });
 });
