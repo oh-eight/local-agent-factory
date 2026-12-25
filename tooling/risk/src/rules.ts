@@ -153,7 +153,7 @@ const GUARDRAIL_PATHS = [
   /^pnpm-workspace\.yaml$/,
   // Run code or redirect installs: worktree setup hooks, pnpm hooks, registry/script config.
   /(?:^|\/)\.worktree\.ya?ml$/,
-  /(?:^|\/)\.pnpmfile\.[cm]?js$/,
+  /(?:^|\/)\.?pnpmfile\.(?:c?js|mjs)$/,
   /(?:^|\/)\.npmrc$/,
 ];
 const PACKAGE_TURBO = /\/turbo\.jsonc?$/;
@@ -180,13 +180,15 @@ export const guardrailsRule: Rule = async ({ files, read }) => {
   const reasons: Reason[] = [];
   for (const f of files) {
     const add = (detail: string) => reasons.push({ rule: 'guardrails', file: f.path, detail });
-    if (GUARDRAIL_PATHS.some((re) => re.test(f.path))) {
+    // Case-folded: a case-insensitive filesystem (macOS) reads .NPMRC as .npmrc.
+    const lower = f.path.toLowerCase();
+    if (GUARDRAIL_PATHS.some((re) => re.test(lower))) {
       add('change to a control (guardrail) file');
       continue;
     }
-    const keys = PACKAGE_TURBO.test(f.path) ? ['tags', 'boundaries'] : f.path === 'package.json' ? ['scripts', 'pnpm'] : undefined;
+    const keys = PACKAGE_TURBO.test(lower) ? ['tags', 'boundaries'] : lower === 'package.json' ? ['scripts', 'pnpm'] : undefined;
     if (!keys) continue;
-    const label = f.path === 'package.json' ? 'root package.json scripts/pnpm' : 'package turbo.json tags/boundaries';
+    const label = lower === 'package.json' ? 'root package.json scripts/pnpm' : 'package turbo.json tags/boundaries';
 
     const [before, after] = await Promise.all([
       f.status === 'A' ? Promise.resolve('{}') : readSafe(read, 'before', f.path),

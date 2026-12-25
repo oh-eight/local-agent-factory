@@ -36,6 +36,23 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
+const log = () => join(repo, '.git', 'mq', 'push.log');
+const commitOn = (branch: string, files: Record<string, string>, opts: { symlink?: [string, string] } = {}) => {
+  git(repo, 'checkout', '-q', branch);
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, path)), { recursive: true });
+    writeFileSync(join(repo, path), text);
+  }
+  if (opts.symlink) {
+    mkdirSync(dirname(join(repo, opts.symlink[1])), { recursive: true });
+    symlinkSync(opts.symlink[0], join(repo, opts.symlink[1]));
+  }
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-qm', 'edit');
+  git(repo, 'checkout', '-q', 'main');
+  return git(repo, 'rev-parse', branch);
+};
+
 describe('pushState', () => {
   it('settled only when every push header has its exit line', () => {
     const one = '[2026-12-13T08:22:54Z] git push origin main\nTo github.com:x/y.git\n';
@@ -91,7 +108,6 @@ describe('preflight', () => {
 });
 
 describe('await-push', () => {
-  const log = () => join(repo, '.git', 'mq', 'push.log');
   const PUSH = '[2026-12-13T08:22:54Z] git push origin main\n';
   it('reports unpushed commits once the pushes after the mark have settled', async () => {
     mkdirSync(join(repo, '.git', 'mq'), { recursive: true });
@@ -147,21 +163,6 @@ describe('docs-check', () => {
     git(repo, 'branch', '-q', b, 'main');
     return b;
   };
-  const commitOn = (branch: string, files: Record<string, string>, opts: { symlink?: [string, string] } = {}) => {
-    git(repo, 'checkout', '-q', branch);
-    for (const [path, text] of Object.entries(files)) {
-      mkdirSync(dirname(join(repo, path)), { recursive: true });
-      writeFileSync(join(repo, path), text);
-    }
-    if (opts.symlink) {
-      mkdirSync(dirname(join(repo, opts.symlink[1])), { recursive: true });
-      symlinkSync(opts.symlink[0], join(repo, opts.symlink[1]));
-    }
-    git(repo, 'add', '-A');
-    git(repo, 'commit', '-qm', 'edit');
-    git(repo, 'checkout', '-q', 'main');
-    return git(repo, 'rev-parse', branch);
-  };
   it('classifies a docs-only branch and checks the sha the OK named', () => {
     const b = fresh();
     const head = commitOn(b, { 'docs/plans/x.md': '# plan\n' });
@@ -206,7 +207,7 @@ describe('docs-check', () => {
     git(repo, 'checkout', '-q', '-f', 'main');
     const out = docsCheck(repo, b) as { ok: boolean; non_docs: string[] };
     expect(out.ok).toBe(false);
-    expect([...out.non_docs].sort()).toEqual(['docs/.GitAttributes', 'docs/.GitHub/x.md', 'docs/.gitattributes', 'docs/src-link']);
+    expect(out.non_docs.toSorted()).toEqual(['docs/.GitAttributes', 'docs/.GitHub/x.md', 'docs/.gitattributes', 'docs/src-link']);
   });
   it('refuses a non-ASCII path under docs/', () => {
     const b = fresh();

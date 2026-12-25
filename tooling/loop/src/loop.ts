@@ -121,17 +121,17 @@ export function docsCheck(cwd: string, branch: string, sha?: string): Json {
   if (sha !== undefined && head !== sha) {
     return { ok: false, head_sha: head, error: `${branch} moved since the OK (${sha} -> ${head}): treat it as a code branch, review it, tell the owner` };
   }
-  const main = sh('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', 'refs/heads/main^{commit}'], cwd);
+  const mainSha = sh('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', 'refs/heads/main^{commit}'], cwd);
   const git = (args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   let tree: string;
   try {
-    tree = git(['merge-tree', '--write-tree', '-z', '--no-messages', '--end-of-options', main, head]).split('\0')[0]!;
+    tree = git(['merge-tree', '--write-tree', '-z', '--no-messages', '--end-of-options', mainSha, head]).split('\0')[0]!;
   } catch {
     return { ok: false, head_sha: head, error: 'does not merge cleanly into main: treat it as a code branch' };
   }
   // --raw -z: ":<old mode> <new mode> <old sha> <new sha> <status>\0<path>\0" per entry. Not through sh():
   // its trim() would turn a root-level ' docs/x' into 'docs/x'.
-  const raw = git(['diff-tree', '-r', '--raw', '--no-renames', '--no-relative', '-z', '--end-of-options', main, tree]).split('\0');
+  const raw = git(['diff-tree', '-r', '--raw', '--no-renames', '--no-relative', '-z', '--end-of-options', mainSha, tree]).split('\0');
   const files: string[] = [];
   const nonDocs: string[] = [];
   const REGULAR = new Set(['000000', '100644', '100755']);
@@ -153,7 +153,7 @@ export function land(cwd: string, bead: string, sha: string): Json {
   if (!SAFE_ID.test(bead) || bead.includes('..')) return { ok: false, error: `bad bead id: ${bead}` };
   if (!SHA.test(sha)) return { ok: false, error: `bad sha: ${sha}` };
   try {
-    sh('git', ['merge-base', '--is-ancestor', '--end-of-options', sha, 'main'], cwd);
+    sh('git', ['merge-base', '--is-ancestor', '--end-of-options', sha, 'refs/heads/main'], cwd);
   } catch {
     return { ok: false, error: `${sha} is not on main: nothing to land` };
   }
@@ -161,7 +161,7 @@ export function land(cwd: string, bead: string, sha: string): Json {
   try {
     sh('git', ['rev-parse', '--verify', '--quiet', `refs/heads/t/${bead}`], cwd);
     try {
-      sh('git', ['merge-base', '--is-ancestor', `refs/heads/t/${bead}`, 'main'], cwd);
+      sh('git', ['merge-base', '--is-ancestor', `refs/heads/t/${bead}`, 'refs/heads/main'], cwd);
     } catch {
       return { ok: false, error: `t/${bead} has commits not on main: it did not land` };
     }

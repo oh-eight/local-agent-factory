@@ -277,6 +277,12 @@ describe('guardrailsRule', () => {
     '.oxlintrc.json',
     'turbo.json',
     '.claude/settings.json',
+    '.npmrc',
+    '.pnpmfile.cjs',
+    'pnpmfile.cjs',
+    '.NPMRC',
+    'products/x/.GitAttributes',
+    '.Worktree.yml',
   ])('flags a change to %s', async (path) => {
     for (const change of [{ path, before: 'a', after: 'b' }, { path, after: 'b' }, { path, before: 'a' }]) {
       const reasons = await runGuardrails([change]);
@@ -354,6 +360,11 @@ describe('guardrailsRule', () => {
     it('also covers turbo.jsonc', async () => {
       expect(await runGuardrails([{ path: 'turbo.jsonc', before: 'a', after: 'b' }])).toHaveLength(1);
       expect(await runGuardrails([{ path: 'packages/core/x/turbo.jsonc', after: turboJson({ tags: ['core'] }) }])).toHaveLength(1);
+    });
+
+    it('case-folds the content-checked paths', async () => {
+      expect(await runGuardrails([{ path: 'packages/core/x/Turbo.json', after: turboJson({ tags: ['core'] }) }])).toHaveLength(1);
+      expect(await runGuardrails([{ path: 'Package.json', before: '{}', after: JSON.stringify({ scripts: { x: 'y' } }) }])).toHaveLength(1);
     });
   });
 });

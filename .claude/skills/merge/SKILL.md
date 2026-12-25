@@ -9,14 +9,14 @@ Input: a branch with a `pass` review for its current head sha. Only `mq` advance
 
 ## 1. Preconditions
 
-- Code branch: `git rev-parse <branch>` must equal the review's `head_sha`. A new commit since the review means review again. No `pass`: stop. Do not merge `main` into the branch; mq merges and rejects on conflict.
+- Code branch: `git rev-parse --verify refs/heads/<branch>^{commit}` must equal the review's `head_sha`. A new commit since the review means review again. No `pass`: stop. Do not merge `main` into the branch; mq merges and rejects on conflict.
 - Docs-only branch (what merging it changes on `main` is only regular files under `docs/**`: blueprint, cut-list, plans, progress ticks; `node tooling/loop/src/loop.ts docs-check <branch>` decides it and prints its `head_sha`): it needs a reviewer `pass` for that head or the owner's explicit OK naming that sha. If the OK named no sha or a different one, show the owner the current head and ask again. Right before enqueue, `node tooling/loop/src/loop.ts docs-check <branch> <approved sha>`; `ok:false` (the branch moved, or now changes anything else): do not enqueue; it is a code branch that needs a reviewer `pass` for its current head, and tell the owner.
 - Every enqueue is pinned: `--sha` is the head that passed review (code) or the approved sha (docs-only). With `requireSha` in `mq.json` (the example sets it), mq refuses an unpinned enqueue, refuses a sha the branch is not at, rejects at step `resolve` an entry whose branch has moved (or a queue line with no or a malformed pin), and otherwise merges exactly that commit.
 
 ## 2. Risk pre-check (informs, never blocks)
 
 ```bash
-node tooling/risk/src/cli.ts --range main..<branch> --json     # {"level","reasons":[...]}
+node tooling/risk/src/cli.ts --range refs/heads/main..refs/heads/<branch> --json     # {"level","reasons":[...]}
 ```
 
 If the classifier is missing, treat as `high`. **High lands on `main`, but production deploy waits for the owner's sign-off.**
