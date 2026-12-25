@@ -10,9 +10,17 @@ import { parseArgs } from 'node:util';
 
 // Exit 0: ready for a reviewer. 1: owns_breach non-empty. 2: bad input or a failed git/bd/classifier call (JSON {ok:false,error}).
 const USAGE = 'usage: review-prep --bead <id> --branch <b> [--prev <sha the last reviewer saw>]';
-// Test-only flags: --owns, --no-risk, --repo and --base each hide part of the diff or its risk from the
-// reviewer. Refused unless the test runner set VITEST, so no allow-list pattern is the only stop.
-const TEST_ONLY = ['owns', 'no-risk', 'repo', 'base'] as const;
+// The CLI has no --owns, --no-risk, --repo or --base: each would hide part of the diff or its risk
+// from the reviewer. Tests pass them to prep() in-process. The repo is the cwd; the base is main.
+
+/**
+ * The environment for every git and bd call. GIT_* (GIT_DIR, GIT_COMMON_DIR, GIT_OBJECT_DIRECTORY,
+ * GIT_CONFIG_*, ...) would point git at another repo or object store than `-C repo`; BEADS_* and BD_*
+ * would point bd at another beads database. Dropped, so the cwd alone decides what is read.
+ */
+export function cleanEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !/^(?:GIT_|BEADS_|BD_)/i.test(k)));
+}
 
 type Out = {
   bead: string;
@@ -42,7 +50,7 @@ export function checkInputs(bead: string, branch: string, base: string): void {
 }
 
 const git = (repo: string, args: string[]) =>
-  execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: cleanEnv() });
 
 /** Standard glob: `*` and `?` stay inside one path segment, only `**` crosses `/`. */
 export function globToRegExp(glob: string): RegExp {
@@ -93,7 +101,7 @@ export function ownsBreach(files: string[], owns: string[]): string[] {
 }
 
 function ownsFromBead(repo: string, bead: string): string[] {
-  const raw = execFileSync('bd', ['show', bead, '--json'], { cwd: repo, encoding: 'utf8' });
+  const raw = execFileSync('bd', ['show', bead, '--json'], { cwd: repo, encoding: 'utf8', env: cleanEnv() });
   const parsed = JSON.parse(raw) as unknown;
   const b = (Array.isArray(parsed) ? parsed[0] : parsed) as { metadata?: { owns?: string[] }; design?: string };
   if (b.metadata?.owns?.length) return b.metadata.owns;
@@ -163,6 +171,7 @@ export function prep(opts: { repo: string; bead: string; branch: string; base: s
       risk = JSON.parse(
         execFileSync(process.execPath, [RISK_CLI, '--repo', repo, '--range', `${baseSha}..${head}`, '--json'], {
           encoding: 'utf8',
+          env: cleanEnv(),
         }),
       );
     } catch (err) {
@@ -204,21 +213,12 @@ function main(argv: string[]): number {
       options: {
         bead: { type: 'string' },
         branch: { type: 'string' },
-        owns: { type: 'string' },
-        repo: { type: 'string' },
-        base: { type: 'string' },
-        'no-risk': { type: 'boolean', default: false },
         prev: { type: 'string' },
       },
       strict: true,
     }));
   } catch (err) {
     process.stdout.write(`${JSON.stringify({ ok: false, error: `${(err as Error).message}; ${USAGE}` })}\n`);
-    return 2;
-  }
-  const used = TEST_ONLY.filter((k) => values[k] !== undefined && values[k] !== false);
-  if (used.length && !process.env.VITEST) {
-    process.stdout.write(`${JSON.stringify({ ok: false, error: `test-only flag(s) refused: ${used.map((k) => `--${k}`).join(', ')}; ${USAGE}` })}\n`);
     return 2;
   }
   if (!values.bead || !values.branch) {
@@ -228,12 +228,11 @@ function main(argv: string[]): number {
   let out: Out;
   try {
     out = prep({
-      repo: values.repo ?? process.cwd(),
+      repo: process.cwd(),
       bead: values.bead,
       branch: values.branch,
-      base: values.base ?? 'main',
-      owns: values.owns ? splitGlobs(values.owns) : undefined,
-      risk: !values['no-risk'],
+      base: 'main',
+      risk: true,
       prev: values.prev,
     });
   } catch (err) {
