@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { checkInputs, globToRegExp, ownsBreach, prep, splitGlobs } from '../src/review-prep.ts';
+import { checkInputs, cleanEnv, globToRegExp, ownsBreach, prep, splitGlobs } from '../src/review-prep.ts';
 
 // No inherited GIT_* (set when verify runs from a git hook): every git call here must hit the temp repo only.
 for (const k of Object.keys(process.env)) if (k.startsWith('GIT_')) delete process.env[k];
@@ -154,23 +154,49 @@ describe('prep', () => {
     expect(out.risk).toMatchObject({ level: expect.stringMatching(/^(low|medium|high)$/) });
   });
 
+  // A fake bd on PATH answers `bd show <id> --json` with the owns the test wants.
+  const fakeBd = (owns: string[]) => {
+    const dir = mkdtempSync(join(tmpdir(), 'fake-bd-'));
+    writeFileSync(join(dir, 'bd'), `#!/bin/sh\necho '${JSON.stringify({ metadata: { owns } })}'\n`, { mode: 0o755 });
+    return { dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } };
+  };
+
   it('CLI: bad input is exit 2 with a JSON error, not a breach', () => {
-    const r = spawnSync('node', [CLI, '--repo', repo, '--bead', 'ex-x.1', '--branch', '--output=/tmp/x', '--no-risk'], { encoding: 'utf8' });
+    const r = spawnSync('node', [CLI, '--bead', 'ex-x.1', '--branch', '--output=/tmp/x'], { encoding: 'utf8', cwd: repo });
     expect(r.status).toBe(2);
     expect(JSON.parse(r.stdout.trim())).toMatchObject({ ok: false });
-    const r2 = spawnSync('node', [CLI, '--repo', repo, '--bead', 'ex-x.1', '--branch', 't/nope', '--owns', '**', '--no-risk'], { encoding: 'utf8' });
+    const r2 = spawnSync('node', [CLI, '--bead', 'ex-x.1', '--branch', 't/nope'], { encoding: 'utf8', cwd: repo });
     expect(r2.status).toBe(2);
     expect(JSON.parse(r2.stdout.trim())).toMatchObject({ ok: false });
   });
 
-  it('CLI refuses the test-only flags outside the test runner', () => {
-    const env = { ...process.env };
-    delete env.VITEST;
+  it('CLI has no --owns, --no-risk, --repo or --base, even under the test runner', () => {
     for (const flags of [['--owns', '**'], ['--no-risk'], ['--repo', repo], ['--base', 't/ex-x.1']]) {
-      const r = spawnSync('node', [CLI, '--bead', 'ex-x.1', '--branch', 't/ex-x.1', ...flags], { encoding: 'utf8', cwd: repo, env });
+      const r = spawnSync('node', [CLI, '--bead', 'ex-x.1', '--branch', 't/ex-x.1', ...flags], { encoding: 'utf8', cwd: repo, env: { ...process.env, VITEST: 'true' } });
       expect(r.status).toBe(2);
-      expect(JSON.parse(r.stdout.trim())).toMatchObject({ ok: false, error: expect.stringContaining('test-only') });
+      expect(JSON.parse(r.stdout.trim())).toMatchObject({ ok: false, error: expect.stringContaining('Unknown option') });
     }
+  });
+
+  it('CLI ignores GIT_* and BEADS_* overrides', () => {
+    const elsewhere = mkdtempSync(join(tmpdir(), 'elsewhere-'));
+    const bd = fakeBd(['**']);
+    try {
+      const env = { ...bd.env, GIT_DIR: join(elsewhere, '.git'), GIT_OBJECT_DIRECTORY: elsewhere, BEADS_DB: join(elsewhere, 'x.db') };
+      const r = spawnSync('node', [CLI, '--bead', 'ex-x.1', '--branch', 't/ex-x.1'], { encoding: 'utf8', cwd: repo, env });
+      expect(r.status).toBe(0);
+      const out = JSON.parse(r.stdout.trim()) as { base_sha: string; repo: string; owns_source: string };
+      expect(out.base_sha).toBe(git('rev-parse', 'refs/heads/main').trim());
+      expect(out.repo).toBe(realpathSync(repo));
+      expect(out.owns_source).toBe('bead');
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+      rmSync(bd.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('cleanEnv drops git and beads overrides, keeps the rest', () => {
+    expect(cleanEnv({ GIT_DIR: 'x', git_dir: 'x', BEADS_DB: 'y', BD_ACTOR: 'z', PATH: '/bin', HOME: '/h' })).toEqual({ PATH: '/bin', HOME: '/h' });
   });
 
   it('reports the base it diffed against', () => {
@@ -181,13 +207,19 @@ describe('prep', () => {
   });
 
   it('CLI prints one JSON line and exits 1 on an ownership breach', () => {
-    const r = spawnSync('node', [CLI, '--repo', repo, '--bead', 'ex-c.1', '--branch', 't/ex-x.1', '--owns', 'packages/core/src/cluster/**', '--no-risk'], { encoding: 'utf8' });
-    expect(r.status).toBe(1);
-    const lines = r.stdout.trim().split('\n');
-    expect(lines).toHaveLength(1);
-    const out = JSON.parse(lines[0]!) as { owns_breach: string[] };
-    expect(out.owns_breach).toContain('tests/cluster.test.ts');
-    expect(existsSync(join(repo, '.worktrees', '.scratch', 'ex-c.1.diff'))).toBe(true);
+    const bd = fakeBd(['packages/core/src/cluster/**']);
+    try {
+      const r = spawnSync('node', [CLI, '--bead', 'ex-c.1', '--branch', 't/ex-x.1'], { encoding: 'utf8', cwd: repo, env: bd.env });
+      expect(r.status).toBe(1);
+      const lines = r.stdout.trim().split('\n');
+      expect(lines).toHaveLength(1);
+      const out = JSON.parse(lines[0]!) as { owns_breach: string[]; owns_source: string };
+      expect(out.owns_breach).toContain('tests/cluster.test.ts');
+      expect(out.owns_source).toBe('bead');
+      expect(existsSync(join(repo, '.worktrees', '.scratch', 'ex-c.1.diff'))).toBe(true);
+    } finally {
+      rmSync(bd.dir, { recursive: true, force: true });
+    }
   });
 });
 
