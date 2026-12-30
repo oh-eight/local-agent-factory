@@ -11,6 +11,13 @@ for (const k of Object.keys(process.env)) if (k.startsWith('GIT_')) delete proce
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'review-prep.ts');
 
+// A fake bd on PATH answers `bd show <id> --json` with the owns the test wants.
+const fakeBd = (owns: string[]) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fake-bd-'));
+  writeFileSync(join(dir, 'bd'), `#!/bin/sh\necho '${JSON.stringify({ metadata: { owns } })}'\n`, { mode: 0o755 });
+  return { dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } };
+};
+
 let repo: string;
 const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
 const write = (p: string, s: string) => {
@@ -153,13 +160,6 @@ describe('prep', () => {
     const out = prep({ repo, bead: 'ex-x.1', branch: 't/ex-x.1', base: 'main', owns: ['**'], risk: true });
     expect(out.risk).toMatchObject({ level: expect.stringMatching(/^(low|medium|high)$/) });
   });
-
-  // A fake bd on PATH answers `bd show <id> --json` with the owns the test wants.
-  const fakeBd = (owns: string[]) => {
-    const dir = mkdtempSync(join(tmpdir(), 'fake-bd-'));
-    writeFileSync(join(dir, 'bd'), `#!/bin/sh\necho '${JSON.stringify({ metadata: { owns } })}'\n`, { mode: 0o755 });
-    return { dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } };
-  };
 
   it('CLI: bad input is exit 2 with a JSON error, not a breach', () => {
     const r = spawnSync('node', [CLI, '--bead', 'ex-x.1', '--branch', '--output=/tmp/x'], { encoding: 'utf8', cwd: repo });
